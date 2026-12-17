@@ -1,0 +1,91 @@
+#ifndef _SHADOWS_SHADOW_CONTROLLER_FXSUB_
+#define _SHADOWS_SHADOW_CONTROLLER_FXSUB_
+
+// =============================================================================
+// ShadowController.pmx Morph Bindings
+// =============================================================================
+// Every morph is bound twice (with and without the .pmx suffix) because MMD
+// reports the controller model under either name depending on how it was
+// loaded. Missing controller models resolve to 0, which keeps the defaults.
+// =============================================================================
+
+float mShadowStrengthP1      : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "ShadowStrength+";>;
+float mShadowStrengthM1      : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "ShadowStrength-";>;
+float mShadowStrengthP2      : CONTROLOBJECT<string name="ShadowController"; string item = "ShadowStrength+";>;
+float mShadowStrengthM2      : CONTROLOBJECT<string name="ShadowController"; string item = "ShadowStrength-";>;
+
+float mShadowSoftnessP1      : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "ShadowSoftness+";>;
+float mShadowSoftnessM1      : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "ShadowSoftness-";>;
+float mShadowSoftnessP2      : CONTROLOBJECT<string name="ShadowController"; string item = "ShadowSoftness+";>;
+float mShadowSoftnessM2      : CONTROLOBJECT<string name="ShadowController"; string item = "ShadowSoftness-";>;
+
+float mShadowContactP1       : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "ContactShadow+";>;
+float mShadowContactM1       : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "ContactShadow-";>;
+float mShadowContactP2       : CONTROLOBJECT<string name="ShadowController"; string item = "ContactShadow+";>;
+float mShadowContactM2       : CONTROLOBJECT<string name="ShadowController"; string item = "ContactShadow-";>;
+
+float mShadowContactDistP1   : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "ContactDistance+";>;
+float mShadowContactDistM1   : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "ContactDistance-";>;
+float mShadowContactDistP2   : CONTROLOBJECT<string name="ShadowController"; string item = "ContactDistance+";>;
+float mShadowContactDistM2   : CONTROLOBJECT<string name="ShadowController"; string item = "ContactDistance-";>;
+
+float mShadowGlobalP1        : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "GlobalShadow+";>;
+float mShadowGlobalM1        : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "GlobalShadow-";>;
+float mShadowGlobalP2        : CONTROLOBJECT<string name="ShadowController"; string item = "GlobalShadow+";>;
+float mShadowGlobalM2        : CONTROLOBJECT<string name="ShadowController"; string item = "GlobalShadow-";>;
+
+float mShadowGlobalDistP1    : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "GlobalDistance+";>;
+float mShadowGlobalDistM1    : CONTROLOBJECT<string name="ShadowController.pmx"; string item = "GlobalDistance-";>;
+float mShadowGlobalDistP2    : CONTROLOBJECT<string name="ShadowController"; string item = "GlobalDistance+";>;
+float mShadowGlobalDistM2    : CONTROLOBJECT<string name="ShadowController"; string item = "GlobalDistance-";>;
+
+// =============================================================================
+// Resolved Parameters
+// =============================================================================
+struct ShadowParameters
+{
+	float strength;
+	float softness;
+	float contactStrength;
+	float contactDistance;
+	float globalStrength;
+	float globalDistance;
+};
+
+ShadowParameters GetShadowParameters()
+{
+	ShadowParameters p;
+
+	// Master shadow attenuation. 1.0 is the physical result; values above 1
+	// over-darken the penumbra, values below 1 fade the shadow out entirely.
+	float strengthP = max(mShadowStrengthP1, mShadowStrengthP2);
+	float strengthM = saturate(max(mShadowStrengthM1, mShadowStrengthM2));
+	p.strength = (1.0f + strengthP) * saturate(1.0f - strengthM);
+
+	// PCSS angular sun diameter multiplier: 1.0 = SUN_LIGHT_RADIUS as configured.
+	float softnessP = max(mShadowSoftnessP1, mShadowSoftnessP2);
+	float softnessM = saturate(max(mShadowSoftnessM1, mShadowSoftnessM2));
+	p.softness = (1.0f + softnessP * 3.0f) * saturate(1.0f - softnessM);
+
+	// Screen-space contact shadow response and ray length.
+	float contactP = max(mShadowContactP1, mShadowContactP2);
+	float contactM = saturate(max(mShadowContactM1, mShadowContactM2));
+	p.contactStrength = (1.0f + contactP) * saturate(1.0f - contactM);
+
+	float contactDistP = max(mShadowContactDistP1, mShadowContactDistP2);
+	float contactDistM = saturate(max(mShadowContactDistM1, mShadowContactDistM2));
+	p.contactDistance = (1.0f + contactDistP * 2.0f) * saturate(1.0f - contactDistM);
+
+	// Screen-space global shadow response and ray length.
+	float globalP = max(mShadowGlobalP1, mShadowGlobalP2);
+	float globalM = saturate(max(mShadowGlobalM1, mShadowGlobalM2));
+	p.globalStrength = (1.0f + globalP) * saturate(1.0f - globalM);
+
+	float globalDistP = max(mShadowGlobalDistP1, mShadowGlobalDistP2);
+	float globalDistM = saturate(max(mShadowGlobalDistM1, mShadowGlobalDistM2));
+	p.globalDistance = (1.0f + globalDistP * 2.0f) * saturate(1.0f - globalDistM);
+
+	return p;
+}
+
+#endif // _SHADOWS_SHADOW_CONTROLLER_FXSUB_

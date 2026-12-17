@@ -11,6 +11,8 @@
 #	include "../../../shader/Shadows/ShadowCommon.fxsub"
 #endif
 
+#include "../../../shader/Shadows/ShadowController.fxsub"
+
 #if CONTACT_SHADOW_QUALITY >= 1
 #	include "../../../shader/Shadows/ContactShadow.fxsub"
 #endif
@@ -217,6 +219,7 @@ void LightSourcePS(
 #endif
 	clip(shadow - 1e-5);
 #endif
+	shadow = saturate(lerp(1.0f, shadow, GetShadowParameters().strength));
 
 	float3 diffuse = 0, specular = 0;
 	ShadingMaterial(material, P1, V, shadow, diffuse, specular);

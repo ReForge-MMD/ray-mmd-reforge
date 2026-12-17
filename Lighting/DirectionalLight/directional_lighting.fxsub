@@ -10,6 +10,8 @@
 #	include "../../../shader/Shadows/ShadowCommon.fxsub"
 #endif
 
+#include "../../../shader/Shadows/ShadowController.fxsub"
+
 #if CONTACT_SHADOW_QUALITY >= 1
 #	include "../../../shader/Shadows/ContactShadow.fxsub"
 #endif
@@ -333,6 +335,7 @@ void LightSourcePS(
 	if (!isSkinMat)
 		clip(shadow - 1e-5);
 #endif
+	shadow = saturate(lerp(1.0f, shadow, GetShadowParameters().strength));
 #endif
 
 	// Base layer decoded only now: it must not stay live through the

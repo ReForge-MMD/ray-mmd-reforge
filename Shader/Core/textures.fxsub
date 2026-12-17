@@ -459,12 +459,12 @@ texture ShadowMapTemp : RENDERCOLORTARGET<
 >;
 sampler ShadowMapSamp = sampler_state {
 	texture = <ShadowMap>;
-	MinFilter = POINT; MagFilter = POINT; MipFilter = NONE;
+	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = NONE;
 	AddressU = CLAMP; AddressV = CLAMP;
 };
 sampler ShadowMapSampTemp = sampler_state {
 	texture = <ShadowMapTemp>;
-	MinFilter = POINT; MagFilter = POINT; MipFilter = NONE;
+	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = NONE;
 	AddressU = CLAMP; AddressV = CLAMP;
 };
 #endif// Texture-space SSS field: UV-wrapped sun irradiance of opaque skin, rendered

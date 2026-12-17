@@ -1,0 +1,17 @@
+{
+  "controller": "ShadowController",
+  "morphs": [
+    "ShadowStrength+",
+    "ShadowStrength-",
+    "ShadowSoftness+",
+    "ShadowSoftness-",
+    "ContactShadow+",
+    "ContactShadow-",
+    "ContactDistance+",
+    "ContactDistance-",
+    "GlobalShadow+",
+    "GlobalShadow-",
+    "GlobalDistance+",
+    "GlobalDistance-"
+  ]
+}

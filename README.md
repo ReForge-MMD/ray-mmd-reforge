@@ -41,6 +41,7 @@ Load these only when your scene utilizes their specific effects:
 * **`BloomController.pmx`** — HDR bloom threshold, radius, star diffraction burst, and color tinting.
 * **`SkyVisibilityController.pmx`** — Macro celestial sky occlusion under canopies, roofs, and covered areas.
 * **`CausticsController.pmx`** — Directional underwater light caustics and wave simulation for water materials.
+* **`ShadowController.pmx`** — Dynamic sun shadow strength, PCSS penumbra softness, contact shadow response/range, and SSGS response/range.
 
 ### Diagnostic / Debug Controllers
 * **`DebugController.pmx`** — Viewport G-Buffer, shadow cascade, and SSGS raymarching diagnostics.
@@ -131,6 +132,7 @@ Reforge Exclusive Features (through v1.24.0) :
   * `ColorGradingController.pmx`: 60-morph studio color grading suite (Lift/Gamma/Gain, 2D white balance, creative film presets, exposure).
   * `SkyVisibilityController.pmx`: bent-normal celestial sky occlusion.
   * `CausticsController.pmx`: real-time directional water caustics wave simulation.
+  * `ShadowController.pmx`: runtime shadow tuning (`ShadowStrength+/-`, `ShadowSoftness+/-`, `ContactShadow+/-`, `ContactDistance+/-`, `GlobalShadow+/-`, `GlobalDistance+/-`) for CSM darkness, PCSS penumbra, contact shadows, and SSGS.
   * `DebugController.pmx`: real-time G-buffer, shadow cascade, and SSGS inspection.
   * *Streamlined Architecture*: the bloated monolithic `ray_controller.pmx` has been completely decommissioned and replaced by clean, focused, high-performance specialized controllers.
 * **Next-Gen HDR Tonemapping & Color Science**:

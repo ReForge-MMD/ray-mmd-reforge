@@ -3,6 +3,7 @@
 
 #include "shader/Shadows/CascadedShadowMap.fxsub"
 #include "shader/Shadows/ContactShadow.fxsub"
+#include "shader/Shadows/ShadowController.fxsub"
 
 float4 ShadowMapGenPS(
 	in float2 coord : TEXCOORD0,
@@ -42,7 +43,7 @@ float4 ShadowMapGenPS(
 	shadow *= GetGlobalShadow(viewPosition, material.normal, L, coord);
 #endif
 
-	return shadow;
+	return saturate(lerp(1.0f, shadow, GetShadowParameters().strength));
 }
 
 #endif // _SHADOWS_SHADOW_MAP_GEN_FXSUB_

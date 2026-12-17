@@ -191,6 +191,17 @@ float2 VogelDiscSample(int sampleIndex, int sampleCount, float phi)
 	return float2(c, s) * r;
 }
 
+static const float2 kPoisson8[8] = {
+	float2( 0.250000f,  0.000000f),
+	float2(-0.319363f,  0.292429f),
+	float2( 0.049448f, -0.556828f),
+	float2( 0.402434f,  0.524823f),
+	float2(-0.738018f, -0.133748f),
+	float2( 0.686523f, -0.465438f),
+	float2(-0.232371f,  0.871026f),
+	float2(-0.461971f, -0.851083f)
+};
+
 static const float2 kPoisson16[16] = {
 	float2(-0.326212f, -0.405810f),
 	float2(-0.840144f, -0.073580f),

@@ -1,12 +1,19 @@
 #ifndef _SHADOWS_BILATERAL_BLUR_FXSUB_
 #define _SHADOWS_BILATERAL_BLUR_FXSUB_
 
+#include "shader/Shadows/ShadowController.fxsub"
+
 #ifndef SHADOW_BLUR_COUNT
-#	define SHADOW_BLUR_COUNT 5
+#	define SHADOW_BLUR_COUNT 7
 #endif
 
 float4 ShadowMapBlurPS(float2 coord : TEXCOORD0, uniform sampler source, uniform float2 offset) : COLOR
 {
+	// The denoiser runs after ShadowMapGenPS, filtering rotated Poisson noise
+	// across the screen. Hardware bilinear interpolation on the source sampler
+	// ensures smooth reconstructed penumbrae without tap-skipping or aliasing.
+	float2 blurStep = offset * clamp(GetShadowParameters().softness, 1.0f, 5.0f);
+
 	float totalColor = tex2Dlod(source, float4(coord, 0.0f, 0.0f)).r;
 	float centerDepth = tex2Dlod(Gbuffer4Map, float4(coord, 0.0f, 0.0f)).r;
 
@@ -16,15 +23,19 @@ float4 ShadowMapBlurPS(float2 coord : TEXCOORD0, uniform sampler source, uniform
 	float3 centerNormal = DecodeNormal(tex2Dlod(Gbuffer2Map, float4(coord, 0.0f, 0.0f)).xyz);
 
 	float totalWeight = 1.0f;
+	// Radius is SHADOW_BLUR_COUNT texels, sigma = 0.45 * radius, so the last tap
+	// still carries weight. Looping to r < COUNT instead of r <= COUNT silently
+	// dropped the outermost pair and left the kernel truncated at ~1.8 sigma,
+	// which reads as the penumbra being clipped.
 	const float blurSigma = float(SHADOW_BLUR_COUNT) * 0.45f;
 	const float blurFalloff = 1.0f / (2.0f * blurSigma * blurSigma);
 	float depthTolerance = max(centerDepth * 0.025f, 0.06f);
 
-	float2 offset1 = coord + offset;
-	float2 offset2 = coord - offset;
+	float2 offset1 = coord + blurStep;
+	float2 offset2 = coord - blurStep;
 
 	[unroll]
-	for (int r = 1; r < SHADOW_BLUR_COUNT; ++r)
+	for (int r = 1; r <= SHADOW_BLUR_COUNT; ++r)
 	{
 		float shadow1 = tex2Dlod(source, float4(offset1, 0.0f, 0.0f)).r;
 		float shadow2 = tex2Dlod(source, float4(offset2, 0.0f, 0.0f)).r;
@@ -48,8 +59,8 @@ float4 ShadowMapBlurPS(float2 coord : TEXCOORD0, uniform sampler source, uniform
 		totalColor += shadow1 * bilateralWeight1 + shadow2 * bilateralWeight2;
 		totalWeight += bilateralWeight1 + bilateralWeight2;
 
-		offset1 += offset;
-		offset2 -= offset;
+		offset1 += blurStep;
+		offset2 -= blurStep;
 	}
 
 	return totalColor / max(totalWeight, 1e-5f);

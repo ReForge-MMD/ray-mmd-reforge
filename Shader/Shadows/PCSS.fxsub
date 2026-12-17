@@ -8,6 +8,10 @@
 // -----------------------------------------------------------------------------
 
 #ifndef PCSS_BLOCKER_SAMPLES
+// 8 taps over a disc that can span 32 texels leaves gaps a thin occluder falls
+// straight through, and the search then reports "no blocker". The early-out no
+// longer trusts that report (see PCSS_Evaluate), and 8 stays within the ps_3_0
+// temp-register budget of ShadowMapGenPS - 16 pushed it over X4505.
 #	define PCSS_BLOCKER_SAMPLES 8
 #endif
 
@@ -33,7 +37,11 @@ float2 FindBlocker(
 	[unroll]
 	for (int i = 0; i < PCSS_BLOCKER_SAMPLES; ++i)
 	{
+#if PCSS_BLOCKER_SAMPLES <= 8
+		float2 offset = RotateSample(kPoisson8[i], rotation) * searchRadius;
+#else
 		float2 offset = RotateSample(kPoisson16[i], rotation) * searchRadius;
+#endif
 		float2 sampleUV = uv + offset;
 
 		float shadowDepth = tex2Dlod(shadowMap, float4(sampleUV, 0.0f, 0.0f)).r;
@@ -100,6 +108,8 @@ float PCF_Filter(
 // -----------------------------------------------------------------------------
 // PCSS Main Evaluation
 // -----------------------------------------------------------------------------
+float PCF_Castano3x3(sampler shadowMap, float2 uv, float receiverDepth, float2 texelSize);
+
 float PCSS_Evaluate(
 	sampler shadowMap,
 	float2 uv,
@@ -110,12 +120,20 @@ float PCSS_Evaluate(
 	float texelSize)
 {
 	// Step 1: Blocker Search
-	float searchRadius = clamp(lightSizeUV * 0.5f, texelSize * 1.5f, texelSize * 16.0f);
+	// The search radius scales with the light angular diameter to cover the penumbra cone.
+	float maxSearchRadius = texelSize * 24.0f;
+	float searchRadius = clamp(lightSizeUV * 8.0f, texelSize * 2.0f, maxSearchRadius);
 	float2 blockerInfo = FindBlocker(shadowMap, uv, receiverDepth, searchRadius, receiverPlaneBias, rotation);
 
-	// Early out 1: No occluders found -> fully lit
+	// Early out 1: no blocker found in search radius.
 	if (blockerInfo.y < 1.0f)
 	{
+		// Center tap confirmation: if the receiver itself is occluded, it is in direct contact shadow
+		float centerDepth = tex2Dlod(shadowMap, float4(uv, 0.0f, 0.0f)).r;
+		if (centerDepth > 1e-5f && centerDepth < receiverDepth)
+		{
+			return PCF_Filter(shadowMap, uv, receiverDepth, texelSize * 1.75f, receiverPlaneBias, rotation);
+		}
 		return 1.0f;
 	}
 
@@ -128,11 +146,11 @@ float PCSS_Evaluate(
 	float worldBlockerDist = depthDifference * mPSSMDepthZMax;
 	float penumbra = worldBlockerDist * lightSizeUV;
 
-	// Clamp penumbra to valid range [minRadius, maxRadius]
+	// Clamp penumbra to valid range [minRadius, maxRadius].
 	// minFilterRadius must be at least ~1.75 texels so rotated Poisson disk samples straddle adjacent texels,
 	// providing clean sub-texel anti-aliasing on contact edges instead of 1-tap nearest neighbor staircasing.
 	float minFilterRadius = texelSize * 1.75f;
-	float maxFilterRadius = max(lightSizeUV * 1.5f, texelSize * 4.0f);
+	float maxFilterRadius = min(texelSize * 20.0f, searchRadius);
 	float filterRadius = clamp(penumbra, minFilterRadius, maxFilterRadius);
 
 	// Step 3: PCF Filtering with dynamic penumbra footprint

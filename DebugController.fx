@@ -6,6 +6,7 @@
 #include "shader/Core/gbuffer_sampler.fxsub"
 
 #if CONTACT_SHADOW_QUALITY >= 1 || SSGS_QUALITY >= 1
+#include "shader/Shadows/ShadowController.fxsub"
 #include "shader/Shadows/ContactShadow.fxsub"
 #endif
 

@@ -2,6 +2,7 @@
 #define _SHADOWS_CASCADED_SHADOW_MAP_FXSUB_
 
 #include "shader/Shadows/PCSS.fxsub"
+#include "shader/Shadows/ShadowController.fxsub"
 
 // -----------------------------------------------------------------------------
 // Matrices and Cascade Projection Setup
@@ -96,19 +97,20 @@ float EvaluateCascadedShadow(MaterialParam material, float3 viewPosition, float2
 	float2 rotation = float2(cos(angle), sin(angle));
 
 	// Seamless cross-cascade blending threshold
-	static const float kCascadeBlendThreshold = 0.15f;
+	static const float kCascadeBlendThreshold = 0.20f;
 	float shadow = 1.0f;
+	float lightSizeScale = GetShadowParameters().softness;
 
 	[branch]
 	if (lightPPos0.z > 0.0f)
 	{
-		float lightSize0 = SUN_LIGHT_RADIUS * lightCropParams[0].x * 0.5f;
+		float lightSize0 = SUN_LIGHT_RADIUS * lightCropParams[0].x * 0.5f * lightSizeScale;
 		float shadow0 = SampleCascadeSingle(PSSM1Samp, lightPPos0.xy + ShadowMapOffset, normalizedReceiverDepth, lightSize0, receiverPlaneBias, rotation);
 
 		[branch]
 		if (lightPPos0.z < kCascadeBlendThreshold && lightPPos1.z > 0.0f)
 		{
-			float lightSize1 = SUN_LIGHT_RADIUS * lightCropParams[1].x * 0.5f;
+			float lightSize1 = SUN_LIGHT_RADIUS * lightCropParams[1].x * 0.5f * lightSizeScale;
 			float shadow1 = SampleCascadeSingle(PSSM2Samp, lightPPos1.xy + ShadowMapOffset, normalizedReceiverDepth, lightSize1, receiverPlaneBias1, rotation);
 			shadow = lerp(shadow1, shadow0, saturate(lightPPos0.z / kCascadeBlendThreshold));
 		}
@@ -119,13 +121,13 @@ float EvaluateCascadedShadow(MaterialParam material, float3 viewPosition, float2
 	}
 	else if (lightPPos1.z > 0.0f)
 	{
-		float lightSize1 = SUN_LIGHT_RADIUS * lightCropParams[1].x * 0.5f;
+		float lightSize1 = SUN_LIGHT_RADIUS * lightCropParams[1].x * 0.5f * lightSizeScale;
 		float shadow1 = SampleCascadeSingle(PSSM2Samp, lightPPos1.xy + ShadowMapOffset, normalizedReceiverDepth, lightSize1, receiverPlaneBias1, rotation);
 
 		[branch]
 		if (lightPPos1.z < kCascadeBlendThreshold && lightPPos2.z > 0.0f)
 		{
-			float lightSize2 = SUN_LIGHT_RADIUS * lightCropParams[2].x * 0.5f;
+			float lightSize2 = SUN_LIGHT_RADIUS * lightCropParams[2].x * 0.5f * lightSizeScale;
 			float shadow2 = SampleCascadeSingle(PSSM3Samp, lightPPos2.xy + ShadowMapOffset, normalizedReceiverDepth, lightSize2, receiverPlaneBias2, rotation);
 			shadow = lerp(shadow2, shadow1, saturate(lightPPos1.z / kCascadeBlendThreshold));
 		}
@@ -136,13 +138,13 @@ float EvaluateCascadedShadow(MaterialParam material, float3 viewPosition, float2
 	}
 	else if (lightPPos2.z > 0.0f)
 	{
-		float lightSize2 = SUN_LIGHT_RADIUS * lightCropParams[2].x * 0.5f;
+		float lightSize2 = SUN_LIGHT_RADIUS * lightCropParams[2].x * 0.5f * lightSizeScale;
 		float shadow2 = SampleCascadeSingle(PSSM3Samp, lightPPos2.xy + ShadowMapOffset, normalizedReceiverDepth, lightSize2, receiverPlaneBias2, rotation);
 
 		[branch]
 		if (lightPPos2.z < kCascadeBlendThreshold && lightPPos3.z > 0.0f)
 		{
-			float lightSize3 = SUN_LIGHT_RADIUS * lightCropParams[3].x * 0.5f;
+			float lightSize3 = SUN_LIGHT_RADIUS * lightCropParams[3].x * 0.5f * lightSizeScale;
 			float shadow3 = SampleCascadeSingle(PSSM4Samp, lightPPos3.xy + ShadowMapOffset, normalizedReceiverDepth, lightSize3, receiverPlaneBias3, rotation);
 			shadow = lerp(shadow3, shadow2, saturate(lightPPos2.z / kCascadeBlendThreshold));
 		}
@@ -154,7 +156,7 @@ float EvaluateCascadedShadow(MaterialParam material, float3 viewPosition, float2
 	else if (lightPPos3.z > 0.0f || material.linearDepth < mPSSMCascadeZMax)
 	{
 		// Cascade 3 / peripheral geometry fallback with clamped coordinates within cascade range
-		float lightSize3 = SUN_LIGHT_RADIUS * lightCropParams[3].x * 0.5f;
+		float lightSize3 = SUN_LIGHT_RADIUS * lightCropParams[3].x * 0.5f * lightSizeScale;
 		float2 coord = (lightPPos3.z > 0.0f) ? lightPPos3.xy : clamp(lightCoord23.zw, 0.001f, 0.999f);
 		shadow = SampleCascadeSingle(PSSM4Samp, coord + ShadowMapOffset, normalizedReceiverDepth, lightSize3, receiverPlaneBias3, rotation);
 	}

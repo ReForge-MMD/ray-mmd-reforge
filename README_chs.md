@@ -54,6 +54,7 @@ Ray-MMD
 * **`BloomController.pmx`** — HDR 泛光阈值、半径、星芒衍射与色彩调整。
 * **`SkyVisibilityController.pmx`** — 遮挡区域 (屋顶、桥下、室内) 的宏观天光环境光遮蔽 (Snowdrop 引擎方案)。
 * **`CausticsController.pmx`** — 水面材质的方向性水下焦散与波浪模拟。
+* **`ShadowController.pmx`** — 动态太阳阴影强度、PCSS 半影柔和度、接触阴影与 SSGS 的强度和作用距离。
 
 ### 诊断与调试控制器
 * **`DebugController.pmx`** — 实时视口 G-Buffer、阴影级联与 SSGS 光线步进诊断。
