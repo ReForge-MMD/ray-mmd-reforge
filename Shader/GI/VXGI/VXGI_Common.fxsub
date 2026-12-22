@@ -1,0 +1,160 @@
+// =============================================================================
+// Ray-MMD ReForge: VXGI Common Constants, Grid Mapping and RSM Matrices
+// =============================================================================
+// Shared by the ray.fx post-process pipeline and the model voxelizer effect.
+// Requires ray.conf / ray_advanced.conf and Core/common.fxsub to be included
+// before this file (SunDirection, VxgiOwnerPosition, PI, etc.).
+
+#ifndef RAY_MMD_VXGI_COMMON_FXSUB
+#define RAY_MMD_VXGI_COMMON_FXSUB
+
+#ifndef VXGI_QUALITY
+#	define VXGI_QUALITY 2
+#endif
+#ifndef VXGI_VOXEL_WORLD_SIZE
+#	define VXGI_VOXEL_WORLD_SIZE 4.0f
+#endif
+#ifndef VXGI_GRID_CENTER_OFFSET
+#	define VXGI_GRID_CENTER_OFFSET float3(0.0f, 0.0f, 0.0f)
+#endif
+#ifndef VXGI_TEMPORAL_REPROJECTION
+#	define VXGI_TEMPORAL_REPROJECTION 1
+#endif
+#ifndef VXGI_SPECULAR_ENABLE
+#	define VXGI_SPECULAR_ENABLE 1
+#endif
+#ifndef VXGI_ALPHA_THRESHOLD
+#	define VXGI_ALPHA_THRESHOLD 0.1f
+#endif
+#ifndef VXGI_DEBUG_MODE
+#	define VXGI_DEBUG_MODE 0
+#endif
+
+// Atlas layout derived from the original ikVXGI constants.
+// 64^3 voxels are packed into 2D slices:
+//   pack RT      : 512 x 2048 (3 axis projections + 1 light-space RSM band)
+//   unpacked pack: 512 x 1536 (4x4 stochastic pattern reduction)
+//   voxel grid   : 4096 x 64  (64 slices of 64x64)
+#define VXGI_VOXEL_SIZE_SQRT 8
+#define VXGI_VOXEL_SIZE      64
+#define VXGI_TEX_WIDTH       (VXGI_VOXEL_SIZE * VXGI_VOXEL_SIZE_SQRT)
+#define VXGI_TEX_HEIGHT      (VXGI_VOXEL_SIZE * VXGI_VOXEL_SIZE_SQRT)
+#define VXGI_TEX_WIDTH2      (VXGI_VOXEL_SIZE * VXGI_VOXEL_SIZE)
+#define VXGI_TEX_HEIGHT2     (VXGI_VOXEL_SIZE)
+#define VXGI_TEX_WIDTH3      (VXGI_VOXEL_SIZE * VXGI_VOXEL_SIZE / 4)
+#define VXGI_TEX_HEIGHT3     (VXGI_VOXEL_SIZE / 2)
+#define VXGI_TEX_WIDTH4      (VXGI_VOXEL_SIZE * VXGI_VOXEL_SIZE / 16)
+#define VXGI_TEX_HEIGHT4     (VXGI_VOXEL_SIZE / 4)
+
+// The original directional probes occupy 14 rows per voxel column.
+#define VXGI_DIRECTION_NUM 14
+
+#define VXGI_INVSQRT3 0.5773502691896258f
+
+// Quality presets map directly onto cone tap budgets and optional passes.
+#if VXGI_QUALITY <= 1
+#	define VXGI_CONE_L0_TAPS 1
+#	define VXGI_CONE_L1_TAPS 1
+#	define VXGI_CONE_L2_TAPS 1
+#	define VXGI_CONE_L3_TAPS 2
+#	define VXGI_MULTI_BOUNCE 0
+#	define VXGI_TEMPORAL_ENABLED 0
+#elif VXGI_QUALITY == 2
+#	define VXGI_CONE_L0_TAPS 2
+#	define VXGI_CONE_L1_TAPS 1
+#	define VXGI_CONE_L2_TAPS 2
+#	define VXGI_CONE_L3_TAPS 4
+#	define VXGI_MULTI_BOUNCE 1
+#	define VXGI_TEMPORAL_ENABLED VXGI_TEMPORAL_REPROJECTION
+#else
+#	define VXGI_CONE_L0_TAPS 2
+#	define VXGI_CONE_L1_TAPS 1
+#	define VXGI_CONE_L2_TAPS 3
+#	define VXGI_CONE_L3_TAPS 6
+#	define VXGI_MULTI_BOUNCE 1
+#	define VXGI_TEMPORAL_ENABLED VXGI_TEMPORAL_REPROJECTION
+#endif
+
+// -----------------------------------------------------------------------------
+// Grid placement
+// -----------------------------------------------------------------------------
+#if defined(VXGI_MODEL_EFFECT)
+// Offscreen RT owner is ray.x, while the model shader is compiled per model.
+float3 VxgiOwnerPosition : CONTROLOBJECT < string name = "(OffscreenOwner)"; >;
+#else
+float3 VxgiOwnerPosition : CONTROLOBJECT < string name = "(self)"; >;
+#endif
+
+static float  VxgiVoxelWorldSize    = VXGI_VOXEL_WORLD_SIZE;
+static float  VxgiInvVoxelWorldSize = 1.0f / VXGI_VOXEL_WORLD_SIZE;
+static float  VxgiGridExtent        = (float)VXGI_VOXEL_SIZE * VXGI_VOXEL_WORLD_SIZE;
+static float  VxgiInvGridExtent     = 1.0f / VxgiGridExtent;
+static float3 VxgiGridCenterPosition =
+	floor((VxgiOwnerPosition + VXGI_GRID_CENTER_OFFSET) * VxgiInvVoxelWorldSize) * VxgiVoxelWorldSize;
+static float3 VxgiGridOffset =
+	floor(VxgiGridCenterPosition * VxgiInvVoxelWorldSize + VXGI_VOXEL_SIZE) % VXGI_VOXEL_SIZE;
+
+// -----------------------------------------------------------------------------
+// RSM (reflective shadow map) light-space camera, centered on the voxel grid
+// -----------------------------------------------------------------------------
+#define VXGI_RSM_SHADOW_SIZE      (VxgiGridExtent * 1.42f)
+#define VXGI_RSM_CAMERA_DISTANCE  (VxgiGridExtent * 1.5f)
+#define VXGI_RSM_ZNEAR            1.0f
+#define VXGI_RSM_ZFAR             (VXGI_RSM_CAMERA_DISTANCE * 2.0f)
+
+inline float4x4 VxgiCalcViewMatrixFromInverseViewMatrix(float4x4 mat)
+{
+	float3x3 rot = transpose((float3x3)mat);
+	return float4x4(
+		rot[0], 0.0f,
+		rot[1], 0.0f,
+		rot[2], 0.0f,
+		mul(-mat._41_42_43, rot), 1.0f);
+}
+
+inline float4x4 VxgiGetLightInverseViewMatrix(float3 dir, float3 up, float3 target)
+{
+	float3x3 m;
+	m[2].xyz = dir;
+	m[0].xyz = normalize(cross(up, dir));
+	m[1].xyz = normalize(cross(dir, m[0].xyz));
+
+	float3 pos = target - dir * VXGI_RSM_CAMERA_DISTANCE;
+	return float4x4(
+		m[0], 0.0f,
+		m[1], 0.0f,
+		m[2], 0.0f,
+		pos, 1.0f);
+}
+
+inline float4x4 VxgiGetLightProjMatrix()
+{
+	const float sz = 1.0f / (VXGI_RSM_ZFAR - VXGI_RSM_ZNEAR);
+	const float sw = VXGI_RSM_ZNEAR / (VXGI_RSM_ZNEAR - VXGI_RSM_ZFAR);
+	const float sx = 2.0f / VXGI_RSM_SHADOW_SIZE;
+
+	return float4x4(
+		sx, 0.0f, 0.0f, 0.0f,
+		0.0f, sx, 0.0f, 0.0f,
+		0.0f, 0.0f, sz, 0.0f,
+		0.0f, 0.0f, sw, 1.0f);
+}
+
+static float4x4 VxgiLightInvV = VxgiGetLightInverseViewMatrix(SunDirection, float3(0.0f, 0.0f, 1.0f), VxgiGridCenterPosition);
+static float4x4 VxgiLightV    = VxgiCalcViewMatrixFromInverseViewMatrix(VxgiLightInvV);
+static float4x4 VxgiLightP    = VxgiGetLightProjMatrix();
+static float4x4 VxgiLightVP   = mul(VxgiLightV, VxgiLightP);
+
+static float3x3 VxgiLightBillboard = {
+	normalize(VxgiLightInvV[0].xyz),
+	normalize(VxgiLightInvV[1].xyz),
+	normalize(VxgiLightInvV[2].xyz),
+};
+
+inline float3 VxgiReconstructWPosFromLight(float2 texCoord, float depth)
+{
+	float2 uv = texCoord * float2(1.0f, -1.0f) - (float2(1.0f, -1.0f) * 0.5f);
+	return mul(float4(uv * VXGI_RSM_SHADOW_SIZE, depth, 1.0f), VxgiLightInvV).xyz;
+}
+
+#endif // RAY_MMD_VXGI_COMMON_FXSUB

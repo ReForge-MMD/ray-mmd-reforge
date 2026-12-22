@@ -2,7 +2,7 @@
   "profiles": [
     {
       "name": "default",
-      "set": {},
+      "set": { "GI_ENABLE": "3" },
       "entries": [
         { "source": "ray.fx", "entry": "VolumetricFogRaymarchPS" },
         { "source": "ray.fx", "entry": "VolumetricFogBilateralXPS" },
@@ -69,6 +69,65 @@
         { "source": "ray.fx", "entry": "FogCompositePS" },
         { "source": "ray.fx", "entry": "GlareDetectionPS" },
         { "source": "ray.fx", "entry": "HDRTonemappingPS" }
+      ]
+    },
+    {
+      "name": "vxgi",
+      "set": { "GI_ENABLE": "4" },
+      "entries": [
+        { "source": "ray.fx", "entry": "SSGIPassPS" },
+        { "source": "ray.fx", "entry": "SSGIOutlierRejectPS" },
+        { "source": "ray.fx", "entry": "SSGIBlurPS" },
+        { "source": "ray.fx", "entry": "SSGITemporalPS" },
+        { "source": "ray.fx", "entry": "SSGIFinalCombinePS" },
+        { "source": "ray.fx", "entry": "VxgiUnpackVoxelVS", "profile": "vs_3_0" },
+        { "source": "ray.fx", "entry": "VxgiUnpackVoxelPS" },
+        { "source": "ray.fx", "entry": "VxgiVoxelVS", "profile": "vs_3_0" },
+        { "source": "ray.fx", "entry": "VxgiConstructVoxelPS" },
+        { "source": "ray.fx", "entry": "VxgiUnpackEmissiveVoxelPS" },
+        { "source": "ray.fx", "entry": "VxgiConstructEmissiveVoxelPS" },
+        { "source": "ray.fx", "entry": "VxgiInjectLightVoxelPS" },
+        { "source": "ray.fx", "entry": "VxgiDownscaleVS", "profile": "vs_3_0" },
+        { "source": "ray.fx", "entry": "VxgiDownscalePS" },
+        { "source": "ray.fx", "entry": "VxgiDownscale2VS", "profile": "vs_3_0" },
+        { "source": "ray.fx", "entry": "VxgiGenerateBounceVS", "profile": "vs_3_0" },
+        { "source": "ray.fx", "entry": "VxgiGenerateBouncePS" },
+        { "source": "ray.fx", "entry": "VxgiGatherBouncePS" },
+        { "source": "ray.fx", "entry": "VxgiSynthLightPS" },
+        { "source": "ray.fx", "entry": "VxgiCopyVoxelPS" },
+        { "source": "ray.fx", "entry": "VxgiGenerateLightProbePS" },
+        { "source": "ray.fx", "entry": "VxgiGatherLightProbePS" },
+        { "source": "ray.fx", "entry": "VxgiVoxelSHVS", "profile": "vs_3_0" },
+        { "source": "ray.fx", "entry": "VxgiCopyMatrixVS", "profile": "vs_3_0" },
+        { "source": "ray.fx", "entry": "VxgiCopyMatrixPS" },
+        { "source": "ray.fx", "entry": "VxgiSpecularPS" },
+        { "source": "ray.fx", "entry": "VxgiSpecularBlurPS" },
+        { "source": "ray.fx", "entry": "VxgiDebugPS" },
+        { "source": "Shader/GI/VXGI/VxgiVoxelize.fx", "entry": "VxgiDrawObject_VS", "profile": "vs_3_0" },
+        { "source": "Shader/GI/VXGI/VxgiVoxelize.fx", "entry": "VxgiDrawObject_PS" },
+        { "source": "Shader/GI/VXGI/VxgiVoxelize.fx", "entry": "VxgiDrawRSM_VS", "profile": "vs_3_0" },
+        { "source": "Shader/GI/VXGI/VxgiVoxelize.fx", "entry": "VxgiDrawRSM_PS" }
+      ]
+    },
+    {
+      "name": "vxgi_low",
+      "set": { "GI_ENABLE": "4", "VXGI_QUALITY": "1", "VXGI_SPECULAR_ENABLE": "0", "VXGI_DEBUG_MODE": "2" },
+      "entries": [
+        { "source": "ray.fx", "entry": "SSGIPassPS" },
+        { "source": "ray.fx", "entry": "SSGIFinalCombinePS" },
+        { "source": "ray.fx", "entry": "VxgiGenerateLightProbePS" },
+        { "source": "ray.fx", "entry": "VxgiSpecularPS" },
+        { "source": "ray.fx", "entry": "VxgiDebugPS" }
+      ]
+    },
+    {
+      "name": "vxgi_high_debug",
+      "set": { "GI_ENABLE": "4", "VXGI_QUALITY": "3", "VXGI_DEBUG_MODE": "1" },
+      "entries": [
+        { "source": "ray.fx", "entry": "VxgiDebugPS" },
+        { "source": "ray.fx", "entry": "VxgiGatherLightProbePS" },
+        { "source": "ray.fx", "entry": "VxgiInjectLightVoxelPS" },
+        { "source": "ray.fx", "entry": "SSGIPassPS" }
       ]
     }
   ]

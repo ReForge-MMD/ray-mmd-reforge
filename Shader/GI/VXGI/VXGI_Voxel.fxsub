@@ -1,0 +1,389 @@
+// =============================================================================
+// Ray-MMD ReForge: VXGI Voxel Atlas, Cone Tracing and SH Probe Evaluation
+// =============================================================================
+// Rasterized 3D voxel helpers adapted from ikVXGI v002a (Sources/voxel.fxsub
+// and Sources/sh.fxsub). Requires VXGI_Common.fxsub and VXGI_Resources.fxsub.
+
+#ifndef RAY_MMD_VXGI_VOXEL_FXSUB
+#define RAY_MMD_VXGI_VOXEL_FXSUB
+
+#include "shader/GI/VXGI/VXGI_Common.fxsub"
+#include "shader/GI/VXGI/VXGI_Resources.fxsub"
+
+// -----------------------------------------------------------------------------
+// Grid coordinate conversion
+// -----------------------------------------------------------------------------
+inline float4 VxgiWorldPositionToVoxelpoint(float3 wpos)
+{
+	float3 lpos = (wpos - VxgiGridCenterPosition + VxgiGridExtent * 0.5f) * VxgiInvVoxelWorldSize;
+	float x = clamp(lpos.x, 0.5f, VXGI_VOXEL_SIZE - 0.5f);
+	float isInRange = (x == lpos.x);
+	return float4(x, lpos.yz, isInRange);
+}
+
+inline float3 VxgiVoxelPointToWorldPosition(float3 vpos)
+{
+	return (vpos + 0.5f) * VxgiVoxelWorldSize + VxgiGridCenterPosition - VxgiGridExtent * 0.5f;
+}
+
+inline float3 VxgiGetAlignedVoxelPosition(float3 wpos)
+{
+	float3 lpos = (wpos - VxgiGridCenterPosition + VxgiGridExtent * 0.5f) * VxgiInvVoxelWorldSize;
+	return floor(lpos + 0.5f) * VxgiVoxelWorldSize + VxgiGridCenterPosition - VxgiGridExtent * 0.5f;
+}
+
+inline float4 VxgiGetPointVoxelColor(float3 wpos)
+{
+	const float BaseSize = VXGI_VOXEL_SIZE;
+
+	float4 vpos = VxgiWorldPositionToVoxelpoint(wpos);
+	vpos.xyz = floor(vpos.xyz);
+	float2 uv0 = float2(
+		(vpos.x + vpos.z * BaseSize + 0.5f) / (BaseSize * BaseSize),
+		(vpos.y + 0.5f) / BaseSize);
+
+	return tex2Dlod(VxgiVoxelSamp2Point, float4(uv0, 0.0f, 0.0f)) * vpos.w;
+}
+
+inline float4 VxgiGetVoxelColorAndNormal(float3 wpos, out float4 normal)
+{
+	const float BaseSize = VXGI_VOXEL_SIZE;
+	const float kU = 1.0f / (BaseSize * BaseSize);
+
+	float4 vpos = VxgiWorldPositionToVoxelpoint(wpos);
+	float x = vpos.x;
+	float isInRange = vpos.w;
+	float y = vpos.y * (1.0f / BaseSize);
+	float zi = floor(vpos.z);
+	float zf = saturate(vpos.z - zi);
+
+	float2 uv0 = float2((x + zi * BaseSize) * kU, y);
+	float2 uv1 = float2((x + (zi + 1.0f) * BaseSize) * kU, y);
+
+	float4 col0 = tex2Dlod(VxgiVoxelSamp2, float4(uv0, 0.0f, 0.0f));
+	float4 col1 = tex2Dlod(VxgiVoxelSamp2, float4(uv1, 0.0f, 0.0f));
+	float4 col = lerp(col0, col1, zf) * isInRange;
+
+	float4 nrm0 = tex2Dlod(VxgiVoxelNormalSamp, float4(uv0, 0.0f, 0.0f));
+	float4 nrm1 = tex2Dlod(VxgiVoxelNormalSamp, float4(uv1, 0.0f, 0.0f));
+	float4 nrmBlend = lerp(nrm0, nrm1, zf) + float4(0.0f, 0.0f, 0.0f, 1e-5f);
+	normal = normalize(nrmBlend);
+
+	return col;
+}
+
+inline float4 VxgiGetVoxelColor1(float3 wpos)
+{
+	const float BaseSize = VXGI_VOXEL_SIZE;
+	const float kU = 1.0f / (BaseSize * BaseSize);
+
+	float3 lpos = (wpos - VxgiGridCenterPosition + VxgiGridExtent * 0.5f) * VxgiInvVoxelWorldSize;
+	float x = clamp(lpos.x, 0.5f, BaseSize - 0.5f);
+	float isInRange = (x == lpos.x);
+	float y = lpos.y * (1.0f / BaseSize);
+	float z = lpos.z;
+	float zi = floor(z);
+
+	float2 uv0 = float2((x + zi * BaseSize) * kU, y);
+	float2 uv1 = float2((x + (zi + 1.0f) * BaseSize) * kU, y);
+
+	float4 col0 = tex2Dlod(VxgiVoxelSamp2, float4(uv0, 0.0f, 0.0f));
+	float4 col1 = tex2Dlod(VxgiVoxelSamp2, float4(uv1, 0.0f, 0.0f));
+	return lerp(col0, col1, saturate(z - zi)) * isInRange;
+}
+
+inline float4 VxgiGetVoxelColor2(float3 wpos)
+{
+	const float BaseSize = VXGI_VOXEL_SIZE / 2.0f;
+	const float kU = 1.0f / (BaseSize * BaseSize);
+
+	float3 lpos = (wpos - VxgiGridCenterPosition + VxgiGridExtent * 0.5f) / (VxgiVoxelWorldSize * 2.0f);
+	float x = clamp(lpos.x, 0.5f, BaseSize - 0.5f);
+	float isInRange = (x == lpos.x);
+	float y = lpos.y * (1.0f / BaseSize);
+	float z = lpos.z;
+	float zi = floor(z);
+
+	float2 uv0 = float2((x + zi * BaseSize) * kU, y);
+	float2 uv1 = float2((x + (zi + 1.0f) * BaseSize) * kU, y);
+
+	float4 col0 = tex2Dlod(VxgiVoxelSamp3, float4(uv0, 0.0f, 0.0f));
+	float4 col1 = tex2Dlod(VxgiVoxelSamp3, float4(uv1, 0.0f, 0.0f));
+	return lerp(col0, col1, saturate(z - zi)) * isInRange;
+}
+
+inline float4 VxgiGetVoxelColor3(float3 wpos)
+{
+	const float BaseSize = VXGI_VOXEL_SIZE / 4.0f;
+	const float kU = 1.0f / (BaseSize * BaseSize);
+
+	float3 lpos = (wpos - VxgiGridCenterPosition + VxgiGridExtent * 0.5f) / (VxgiVoxelWorldSize * 4.0f);
+	float x = clamp(lpos.x, 0.5f, BaseSize - 0.5f);
+	float isInRange = (x == lpos.x);
+	float y = lpos.y * (1.0f / BaseSize);
+	float z = lpos.z;
+	float zi = floor(z);
+
+	float2 uv0 = float2((x + zi * BaseSize) * kU, y);
+	float2 uv1 = float2((x + (zi + 1.0f) * BaseSize) * kU, y);
+
+	float4 col0 = tex2Dlod(VxgiVoxelSamp4, float4(uv0, 0.0f, 0.0f));
+	float4 col1 = tex2Dlod(VxgiVoxelSamp4, float4(uv1, 0.0f, 0.0f));
+	return lerp(col0, col1, saturate(z - zi)) * isInRange;
+}
+
+// -----------------------------------------------------------------------------
+// SH helpers (ported from Sources/sh.fxsub)
+// -----------------------------------------------------------------------------
+inline float4 VxgiNormalToSH(float3 n)
+{
+	return float4(n, VXGI_INVSQRT3);
+}
+
+inline float4 VxgiChannelToMask(int ch)
+{
+	if (ch == 0) return float4(1.0f, 0.0f, 0.0f, 0.0f);
+	if (ch == 1) return float4(0.0f, 1.0f, 0.0f, 0.0f);
+	if (ch == 2) return float4(0.0f, 0.0f, 1.0f, 0.0f);
+	return float4(0.0f, 0.0f, 0.0f, 1.0f);
+}
+
+inline float4 VxgiCalcSHCoef(float4 col, float3 v, float4 mask)
+{
+	return VxgiNormalToSH(v) * dot(col, mask);
+}
+
+inline float4 VxgiGetSHCoef(float4 texCoord, float ch)
+{
+	float offset = ch * (VXGI_VOXEL_SIZE / (VXGI_VOXEL_SIZE * 4.0f));
+	float2 uv0 = float2(texCoord.x, offset + texCoord.y);
+	float2 uv1 = float2(texCoord.z, offset + texCoord.y);
+
+	float4 c0 = tex2Dlod(VxgiVoxelSHSamp, float4(uv0, 0.0f, 0.0f));
+	float4 c1 = tex2Dlod(VxgiVoxelSHSamp, float4(uv1, 0.0f, 0.0f));
+	return lerp(c0, c1, texCoord.w);
+}
+
+inline float4 VxgiToIrradianceProbe(float4 v)
+{
+	const float SHSharpness = 1.0f;
+	float sh_c0 = (2.0f - SHSharpness) * 1.0f;
+	float sh_c1 = SHSharpness * 2.0f / 3.0f;
+	return float4(v.xyz * sh_c1, v.w * sh_c0);
+}
+
+inline float VxgiShadeProbe(float4 sh, float4 n)
+{
+	return max(dot(sh, n), 0.0f);
+}
+
+inline float4 VxgiShadeProbe4(float4 sh0, float4 sh1, float4 sh2, float4 sh3, float4 n)
+{
+	return max(float4(dot(sh0, n), dot(sh1, n), dot(sh2, n), dot(sh3, n)), 0.0f);
+}
+
+inline float4 VxgiSampleSH(
+	float3 wpos,
+	float3 n,
+	float3 refDir,
+	out float4 colSpec,
+	out float4 colSss)
+{
+	float3 vpos = (wpos - VxgiGridCenterPosition + VxgiGridExtent * 0.5f) * VxgiInvVoxelWorldSize;
+
+	float3 cpos = clamp(vpos, 0.5f, VXGI_VOXEL_SIZE - 0.5f);
+	float isInRange = (vpos.x == cpos.x) * (vpos.y == cpos.y) * (vpos.z >= 0.0f) * (vpos.z < (float)VXGI_VOXEL_SIZE);
+	float2 uv0 = float2(cpos.x + floor(vpos.z) * VXGI_VOXEL_SIZE, cpos.y);
+	float2 uv1 = float2(cpos.x + floor(vpos.z + 1.0f) * VXGI_VOXEL_SIZE, cpos.y);
+	uv0 *= float2(1.0f / (VXGI_VOXEL_SIZE * VXGI_VOXEL_SIZE), 1.0f / (VXGI_VOXEL_SIZE * 4));
+	uv1 *= float2(1.0f / (VXGI_VOXEL_SIZE * VXGI_VOXEL_SIZE), 1.0f / (VXGI_VOXEL_SIZE * 4));
+
+	float4 uv = float4(uv0.xy, uv1.x, frac(vpos.z));
+
+	float4 sh_r = VxgiToIrradianceProbe(VxgiGetSHCoef(uv, 0.0f));
+	float4 sh_g = VxgiToIrradianceProbe(VxgiGetSHCoef(uv, 1.0f));
+	float4 sh_b = VxgiToIrradianceProbe(VxgiGetSHCoef(uv, 2.0f));
+	float4 sh_a = VxgiToIrradianceProbe(VxgiGetSHCoef(uv, 3.0f));
+
+	float4 sh_n = VxgiNormalToSH(n);
+	float4 sh_ref = VxgiNormalToSH(refDir);
+	float4 sh_in = VxgiNormalToSH(-n);
+
+	colSpec = VxgiShadeProbe4(sh_r, sh_g, sh_b, sh_a, sh_ref) * isInRange;
+	colSss = VxgiShadeProbe4(sh_r, sh_g, sh_b, sh_a, sh_in) * isInRange;
+	return VxgiShadeProbe4(sh_r, sh_g, sh_b, sh_a, sh_n) * isInRange;
+}
+
+// -----------------------------------------------------------------------------
+// Cone trace through the voxel radiance mip chain
+// -----------------------------------------------------------------------------
+inline void VxgiAccumulateVoxel(inout float4 col, float4 sampleColor, float weight)
+{
+	float a = saturate(sampleColor.a) * weight * max(1.0f - col.a, 0.0f);
+	col += float4(sampleColor.rgb, 1.0f) * a;
+}
+
+inline float4 VxgiConeTrace(float3 wpos, float3 v, float3 n)
+{
+	float3 p0 = wpos + (n + v) * (VxgiVoxelWorldSize * 0.5f);
+	float3 step = v * VxgiVoxelWorldSize;
+	float4 sh_n = VxgiNormalToSH(n);
+
+	float4 col = 0.0f;
+
+	// Near field: full-resolution voxel map with normal-facing rejection.
+	[unroll]
+	for (int i = 0; i < VXGI_CONE_L0_TAPS; ++i)
+	{
+		float t = (float(i) + 0.5f) * (2.0f / float(VXGI_CONE_L0_TAPS)) - 0.5f;
+		float4 nrm0;
+		float4 c0 = VxgiGetVoxelColorAndNormal(p0 + step * t, nrm0);
+		c0.a *= max(1.0f - VxgiShadeProbe(nrm0, sh_n), 0.0f);
+		VxgiAccumulateVoxel(col, c0, 1.0f);
+	}
+
+	// First mip band (full-resolution atlas at offset 2).
+	VxgiAccumulateVoxel(col, VxgiGetVoxelColor1(p0 + step * 2.0f), 1.0f);
+
+	// Second mip band spans offsets 3.5 .. 8.0.
+	[unroll]
+	for (int j = 0; j < VXGI_CONE_L2_TAPS; ++j)
+	{
+		float t = 3.5f + float(j) * (4.5f / float(VXGI_CONE_L2_TAPS));
+		VxgiAccumulateVoxel(col, VxgiGetVoxelColor2(p0 + step * t), 1.0f);
+	}
+
+	// Third mip band spans offsets 8.5 .. 26.5.
+	[unroll]
+	for (int k = 0; k < VXGI_CONE_L3_TAPS; ++k)
+	{
+		float t = 8.5f + float(k) * (18.0f / float(VXGI_CONE_L3_TAPS));
+		VxgiAccumulateVoxel(col, VxgiGetVoxelColor3(p0 + step * t), 1.0f);
+	}
+
+	col.a = saturate(col.a);
+	return col;
+}
+
+inline bool VxgiIsNotTimeToReset()
+{
+#if VXGI_TEMPORAL_ENABLED
+	return (time > 1e-4f) && (abs(VxgiLastVoxelPosition.w - VXGI_VOXEL_WORLD_SIZE) < 0.01f);
+#else
+	return false;
+#endif
+}
+
+inline float3 VxgiGetLastFrameVoxelTexCoord(float3 vpos)
+{
+	float3 d = floor((VxgiGridCenterPosition - VxgiLastVoxelPosition.xyz) * VxgiInvVoxelWorldSize);
+	d.y *= -1.0f;
+	vpos += d;
+
+	float x = clamp(vpos.x, 0.0f, (float)VXGI_VOXEL_SIZE);
+	float isInRange = (x == vpos.x);
+
+	float u = vpos.z * VXGI_VOXEL_SIZE + vpos.x;
+	float v = vpos.y;
+	float2 uv = (float2(u, v) + 0.5f) / float2(VXGI_TEX_WIDTH2, VXGI_TEX_HEIGHT2);
+	return float3(uv, isInRange);
+}
+
+inline float4 VxgiGetLastFrameVoxel(float3 vpos)
+{
+#if VXGI_TEMPORAL_ENABLED
+	float3 uv = VxgiGetLastFrameVoxelTexCoord(vpos);
+	return tex2Dlod(VxgiBounceSamp, float4(uv.xy, 0.0f, 0.0f)) * uv.z * VxgiIsNotTimeToReset();
+#else
+	return 0.0f;
+#endif
+}
+
+inline float2 VxgiCalcPackTexcoord(int u, int v, int z, int mode)
+{
+	z = z % VXGI_VOXEL_SIZE;
+	int zu = z % VXGI_VOXEL_SIZE_SQRT;
+	int zv = floor((float)z / (float)VXGI_VOXEL_SIZE_SQRT);
+
+	float2 texCoord = float2(
+		u * VXGI_VOXEL_SIZE_SQRT + zu,
+		v * VXGI_VOXEL_SIZE_SQRT + zv);
+	texCoord = (texCoord + 0.5f) * (1.0f / float2(VXGI_TEX_WIDTH, VXGI_TEX_HEIGHT));
+	texCoord.y = (texCoord.y + mode) * (1.0f / 3.0f);
+	return texCoord;
+}
+
+inline void VxgiGetColorFromPack(int u, int v, int z, int mode, out float4 col)
+{
+	float2 texCoord = VxgiCalcPackTexcoord(u, v, z, mode);
+	col = tex2Dlod(VxgiVoxelPackSamp2, float4(texCoord, 0.0f, 0.0f));
+}
+
+inline void VxgiGetColorAndNormalFromPack(int u, int v, int z, int mode, out float4 col, out float4 nrm)
+{
+	float2 texCoord = VxgiCalcPackTexcoord(u, v, z, mode);
+	col = tex2Dlod(VxgiVoxelPackSamp2, float4(texCoord, 0.0f, 0.0f));
+	nrm = tex2Dlod(VxgiVoxelPackNormalSamp2, float4(texCoord, 0.0f, 0.0f));
+}
+
+// -----------------------------------------------------------------------------
+// Direction tables (14-direction spherical design from ikVXGI)
+// -----------------------------------------------------------------------------
+static const float2 VxgiDirections[VXGI_DIRECTION_NUM] = {
+	float2(0.0f / 4.0f, 0.0f / (1.0f * 6.2831853f)),
+	float2(1.0f / 4.0f, 0.5f / (4.0f * 6.2831853f)),
+	float2(1.0f / 4.0f, 1.5f / (4.0f * 6.2831853f)),
+	float2(1.0f / 4.0f, 2.5f / (4.0f * 6.2831853f)),
+	float2(1.0f / 4.0f, 3.5f / (4.0f * 6.2831853f)),
+	float2(2.0f / 4.0f, 0.0f / (4.0f * 6.2831853f)),
+	float2(2.0f / 4.0f, 1.0f / (4.0f * 6.2831853f)),
+	float2(2.0f / 4.0f, 2.0f / (4.0f * 6.2831853f)),
+	float2(2.0f / 4.0f, 3.0f / (4.0f * 6.2831853f)),
+	float2(3.0f / 4.0f, 0.15f / (5.0f * 6.2831853f)),
+	float2(3.0f / 4.0f, 1.15f / (5.0f * 6.2831853f)),
+	float2(3.0f / 4.0f, 2.15f / (5.0f * 6.2831853f)),
+	float2(3.0f / 4.0f, 3.15f / (5.0f * 6.2831853f)),
+	float2(3.0f / 5.0f, 4.15f / (5.0f * 6.2831853f))
+};
+
+static const float3 VxgiSphericalDesign[VXGI_DIRECTION_NUM] = {
+	float3( 1.0f,  0.0f,  0.0f),
+	float3(-1.0f,  0.0f,  0.0f),
+	float3( 0.0f,  1.0f,  0.0f),
+	float3( 0.0f, -1.0f,  0.0f),
+	float3( 0.0f,  0.0f,  1.0f),
+	float3( 0.0f,  0.0f, -1.0f),
+	float3( 0.57735027f,  0.57735027f,  0.57735027f),
+	float3(-0.57735027f,  0.57735027f,  0.57735027f),
+	float3( 0.57735027f, -0.57735027f,  0.57735027f),
+	float3(-0.57735027f, -0.57735027f,  0.57735027f),
+	float3( 0.57735027f,  0.57735027f, -0.57735027f),
+	float3(-0.57735027f,  0.57735027f, -0.57735027f),
+	float3( 0.57735027f, -0.57735027f, -0.57735027f),
+	float3(-0.57735027f, -0.57735027f, -0.57735027f)
+};
+
+inline float3 VxgiGetUniformVector(int index)
+{
+	float2 dir = VxgiDirections[index];
+	float t = dir.x;
+	float p = dir.y;
+	float ct = 1.0f - t;
+	float st = sqrt(1.0f - t * t);
+	return normalize(float3(cos(p) * st, sin(p) * st, ct));
+}
+
+inline float3 VxgiGetSphericalVector(int index)
+{
+	return VxgiSphericalDesign[index];
+}
+
+inline float3 VxgiRotateDirection(float3 front, float3 rotv)
+{
+	float3 right = normalize(cross(front.zxy, front));
+	float3 up = normalize(cross(front, right));
+	right = cross(up, front);
+	return right * rotv.x + up * rotv.y + front * rotv.z;
+}
+
+#endif // RAY_MMD_VXGI_VOXEL_FXSUB

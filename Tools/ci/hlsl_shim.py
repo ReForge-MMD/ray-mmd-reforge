@@ -41,6 +41,12 @@ SIMPLE_ANNOTATIONS = (
     "VIEWPROJECTIONINVERSE",
     "VIEWPORTPIXELSIZE",
     "MATERIALTEXTURE",
+    "MATERIALSPHEREMAP",
+    "MATERIALTOONTEXTURE",
+    "ADDINGTEXTURE",
+    "MULTIPLYINGTEXTURE",
+    "ADDINGSPHERETEXTURE",
+    "MULTIPLYINGSPHERETEXTURE",
 )
 
 # MME annotations that are always followed by <...>.
@@ -50,6 +56,7 @@ BRACKETED_ANNOTATIONS = (
     "SPECULAR",
     "DIFFUSE",
     "AMBIENT",
+    "EMISSIVE",
     "TOONCOLOR",
     "SPECULARPOWER",
     "POSITION",
@@ -73,7 +80,7 @@ BRACKETED_ANN_RE = re.compile(
 TEXTURE_ANN_RE = re.compile(
     r"(?i)(?:shared\s+)?texture\s+(\w+)\s*:\s*"
     r"(?:RENDERCOLORTARGET|OFFSCREENRENDERTARGET|RENDERDEPTHSTENCILTARGET)"
-    r"\s*<.*?>\s*;",
+    r"\s*(?:<.*?>)?\s*;",
     re.DOTALL,
 )
 
@@ -154,7 +161,10 @@ def copy_shader_tree(source_root: Path, destination_root: Path) -> None:
         relative = path.relative_to(source_root)
         target = destination_root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(shim_text(path.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+        target.write_text(
+            shim_text(path.read_text(encoding="utf-8", errors="replace")),
+            encoding="utf-8",
+        )
 
 
 def parse_args() -> argparse.Namespace:
@@ -178,7 +188,9 @@ def parse_args() -> argparse.Namespace:
         metavar="NAME=VALUE",
         help="Override a #define in the shimmed config (repeatable)",
     )
-    parser.add_argument("--keep", action="store_true", help="Keep the generated shim tree")
+    parser.add_argument(
+        "--keep", action="store_true", help="Keep the generated shim tree"
+    )
     return parser.parse_args()
 
 

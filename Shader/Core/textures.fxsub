@@ -730,3 +730,7 @@ sampler FogBlurMapSamp = sampler_state {
 	AddressU = CLAMP;  AddressV = CLAMP;
 };
 #endif
+
+#if GI_ENABLE == 4
+#include "shader/GI/VXGI/VXGI_Resources.fxsub"
+#endif

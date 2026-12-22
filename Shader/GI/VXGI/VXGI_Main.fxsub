@@ -1,0 +1,835 @@
+// =============================================================================
+// Ray-MMD ReForge: VXGI Pipeline (GI_ENABLE == 4)
+// =============================================================================
+// Adapted from ikVXGI v002a (ikeno) to the ray-mmd deferred pipeline:
+//   * voxelization is captured by VxgiVoxelize.fx through VxgiVoxelPackRT
+//   * lighting is injected from the RSM band + emissive voxels
+//   * voxel radiance is cone-traced into SH probes (replacing ikVXGI's own
+//     material/shadow/export renderer)
+//   * screen-space pass reads ray-mmd's G-buffer + MaterialMap and feeds the
+//     existing SSGIMap blur chain and additive GI composite
+//   * optional cone-traced specular GI provides rough off-screen reflections
+
+#ifndef RAY_MMD_VXGI_MAIN_FXSUB
+#define RAY_MMD_VXGI_MAIN_FXSUB
+
+#include "shader/GI/SSGI/SSGI_Common.fxsub"
+#include "shader/GI/SSGI/SSGI_Filter.fxsub"
+#include "shader/GI/SSGI/SSGITemporal.fxsub"
+#include "shader/GI/VXGI/VXGI_Voxel.fxsub"
+
+// LightingController SSGI+/- drives VXGI intensity with the same range as SSGI.
+static float mVXGILightingControllerScale =
+	lerp(lerp(1.0f, 15.0f, mSSGIIntensityPlus), 0.0f, mSSGIIntensityMinus);
+
+// =============================================================================
+// Vertex shaders
+// =============================================================================
+struct VxgiVSOut
+{
+	float4 Pos : POSITION;
+	float4 Tex : TEXCOORD0;
+};
+
+VxgiVSOut VxgiUnpackVoxelVS(float4 Pos : POSITION, float4 Tex : TEXCOORD0)
+{
+	VxgiVSOut Out = (VxgiVSOut)0;
+	Out.Pos = Pos;
+	Out.Tex.xy = Tex.xy + 0.5f * float2(1.0f / VXGI_TEX_WIDTH, 1.0f / (VXGI_TEX_HEIGHT * 3.0f));
+	return Out;
+}
+
+VxgiVSOut VxgiVoxelVS(float4 Pos : POSITION, float4 Tex : TEXCOORD0)
+{
+	VxgiVSOut Out = (VxgiVSOut)0;
+	Out.Pos = Pos;
+	Out.Tex.xy = Tex.xy + 0.5f * float2(1.0f / VXGI_TEX_WIDTH2, 1.0f / VXGI_TEX_HEIGHT2);
+	return Out;
+}
+
+VxgiVSOut VxgiVoxelSHVS(float4 Pos : POSITION, float4 Tex : TEXCOORD0)
+{
+	VxgiVSOut Out = (VxgiVSOut)0;
+	Out.Pos = Pos;
+	Out.Tex.xy = Tex.xy + 0.5f * float2(1.0f / VXGI_TEX_WIDTH2, 1.0f / (VXGI_TEX_HEIGHT2 * 4.0f));
+	return Out;
+}
+
+VxgiVSOut VxgiDownscaleVS(float4 Pos : POSITION, float4 Tex : TEXCOORD0)
+{
+	VxgiVSOut Out = (VxgiVSOut)0;
+	Out.Pos = Pos;
+	Out.Tex.xy = Tex.xy + 0.5f * float2(1.0f / VXGI_TEX_WIDTH3, 1.0f / VXGI_TEX_HEIGHT3);
+	Out.Tex.zw = float2(VXGI_TEX_WIDTH3, VXGI_TEX_HEIGHT3);
+	return Out;
+}
+
+VxgiVSOut VxgiDownscale2VS(float4 Pos : POSITION, float4 Tex : TEXCOORD0)
+{
+	VxgiVSOut Out = (VxgiVSOut)0;
+	Out.Pos = Pos;
+	Out.Tex.xy = Tex.xy + 0.5f * float2(1.0f / VXGI_TEX_WIDTH4, 1.0f / VXGI_TEX_HEIGHT4);
+	Out.Tex.zw = float2(VXGI_TEX_WIDTH4, VXGI_TEX_HEIGHT4);
+	return Out;
+}
+
+VxgiVSOut VxgiGenerateBounceVS(float4 Pos : POSITION, float4 Tex : TEXCOORD0)
+{
+	VxgiVSOut Out = (VxgiVSOut)0;
+	Out.Pos = Pos;
+	Out.Tex.xy = Tex.xy + 0.5f * float2(1.0f / VXGI_TEX_WIDTH2, 1.0f / (VXGI_TEX_HEIGHT2 * VXGI_DIRECTION_NUM));
+	return Out;
+}
+
+VxgiVSOut VxgiCopyMatrixVS(float4 Pos : POSITION, float4 Tex : TEXCOORD0)
+{
+	VxgiVSOut Out = (VxgiVSOut)0;
+	Out.Pos = Pos;
+	Out.Tex.xy = Tex.xy + float2(0.5f / VXGI_MATRIX_BUFFER_SIZE, 0.5f);
+	return Out;
+}
+
+// =============================================================================
+// Voxel atlas construction
+// =============================================================================
+struct VxgiPSOut2
+{
+	float4 Color  : COLOR0;
+	float4 Normal : COLOR1;
+};
+
+VxgiPSOut2 VxgiUnpackVoxelPS(VxgiVSOut IN)
+{
+	float2 uv = floor(IN.Tex.xy * float2(VXGI_TEX_WIDTH, VXGI_TEX_HEIGHT * 3.0f));
+	float2 texCoord0 = uv / float2(VXGI_TEX_WIDTH, VXGI_TEX_HEIGHT * 4.0f);
+	float2 offset = 2.0f * float2(1.0f / VXGI_TEX_WIDTH, 1.0f / (VXGI_TEX_HEIGHT * 4.0f));
+
+	float u = uv.x % VXGI_VOXEL_SIZE_SQRT;
+	float v = uv.y % VXGI_VOXEL_SIZE_SQRT;
+	float mode = floor(uv.y / VXGI_TEX_HEIGHT);
+	int patternNo = (int)((v * VXGI_VOXEL_SIZE_SQRT + u) * 4.0f + mode);
+
+	float4 col = 0.0f;
+	float4 nrm = 0.0f;
+
+	[unroll]
+	for (int x = 0; x < 4; ++x)
+	{
+		[unroll]
+		for (int y = 0; y < 4; ++y)
+		{
+			float2 texCoord = texCoord0 + float2(x, y) * offset;
+			float4 col0 = tex2D(VxgiVoxelPackSamp, texCoord);
+			float4 nrm0 = tex2D(VxgiVoxelPackNormalSamp, texCoord);
+			float packedAttr = floor(col0.a * 255.0f + 0.5f);
+			float isConcrete = fmod(packedAttr, 2.0f);
+			float alpha0 = isConcrete * (nrm0.w == patternNo);
+			col += float4(col0.rgb, 1.0f) * alpha0;
+			nrm += VxgiNormalToSH(nrm0.xyz) * alpha0;
+		}
+	}
+
+	nrm /= max(col.a, 1.0f);
+	col.rgb /= max(col.a, 1.0f);
+	col.a = (col.a > 0.0f) ? 1.0f : 0.0f;
+
+	VxgiPSOut2 Out;
+	Out.Color = col;
+	Out.Normal = nrm * col.a;
+	return Out;
+}
+
+VxgiPSOut2 VxgiConstructVoxelPS(VxgiVSOut IN)
+{
+	int2 uv = floor(IN.Tex.xy * float2(VXGI_TEX_WIDTH2, VXGI_TEX_HEIGHT2));
+	int x = uv.x % VXGI_VOXEL_SIZE;
+	int y = uv.y;
+	int z = floor((float)uv.x / (float)VXGI_VOXEL_SIZE);
+
+	int ix = VXGI_VOXEL_SIZE - 1 - x;
+	int iy = VXGI_VOXEL_SIZE - 1 - y;
+	int iz = VXGI_VOXEL_SIZE - 1 - z;
+
+	float4 colXY, colYZ, colXZ;
+	float4 nrmXY, nrmYZ, nrmXZ;
+
+	VxgiGetColorAndNormalFromPack(x, iy, z + (int)VxgiGridOffset.z, 0, colXY, nrmXY);
+	VxgiGetColorAndNormalFromPack(iz, iy, x + (int)VxgiGridOffset.x, 1, colYZ, nrmYZ);
+	VxgiGetColorAndNormalFromPack(z, ix, y + (int)VxgiGridOffset.y, 2, colXZ, nrmXZ);
+
+	float4 col = colXY + colYZ + colXZ;
+	float4 nrm = nrmXY + nrmYZ + nrmXZ;
+	col.rgb /= max(col.a, 1.0f);
+	nrm /= max(col.a, 1.0f);
+	col.a = (col.a > 0.0f) ? 1.0f : 0.0f;
+
+	VxgiPSOut2 Out;
+	Out.Color = col;
+	Out.Normal = VxgiToIrradianceProbe(nrm) * col.a;
+	return Out;
+}
+
+float4 VxgiUnpackEmissiveVoxelPS(VxgiVSOut IN) : COLOR
+{
+	float2 uv = floor(IN.Tex.xy * float2(VXGI_TEX_WIDTH, VXGI_TEX_HEIGHT * 3.0f));
+	float2 texCoord0 = uv / float2(VXGI_TEX_WIDTH, VXGI_TEX_HEIGHT * 4.0f);
+	float2 offset = 2.0f * float2(1.0f / VXGI_TEX_WIDTH, 1.0f / (VXGI_TEX_HEIGHT * 4.0f));
+
+	float u = uv.x % VXGI_VOXEL_SIZE_SQRT;
+	float v = uv.y % VXGI_VOXEL_SIZE_SQRT;
+	float mode = floor(uv.y / VXGI_TEX_HEIGHT);
+	int patternNo = (int)((v * VXGI_VOXEL_SIZE_SQRT + u) * 4.0f + mode);
+
+	float maxEmissive = 0.0f;
+	[unroll]
+	for (int x = 0; x < 4; ++x)
+	{
+		[unroll]
+		for (int y = 0; y < 4; ++y)
+		{
+			float2 texCoord = texCoord0 + float2(x, y) * offset;
+			float4 col0 = tex2D(VxgiVoxelPackSamp, texCoord);
+			float4 nrm0 = tex2D(VxgiVoxelPackNormalSamp, texCoord);
+			float packedAttr = floor(col0.a * 255.0f + 0.5f);
+			float emissive = max(packedAttr - 1.0f, 0.0f) / 255.0f;
+			if (nrm0.w == patternNo)
+				maxEmissive = max(maxEmissive, emissive);
+		}
+	}
+
+	return float4(0.0f, 0.0f, 0.0f, saturate(maxEmissive));
+}
+
+float4 VxgiConstructEmissiveVoxelPS(VxgiVSOut IN) : COLOR
+{
+	int2 uv = floor(IN.Tex.xy * float2(VXGI_TEX_WIDTH2, VXGI_TEX_HEIGHT2));
+	int x = uv.x % VXGI_VOXEL_SIZE;
+	int y = uv.y;
+	int z = floor((float)uv.x / (float)VXGI_VOXEL_SIZE);
+
+	int ix = VXGI_VOXEL_SIZE - 1 - x;
+	int iy = VXGI_VOXEL_SIZE - 1 - y;
+	int iz = VXGI_VOXEL_SIZE - 1 - z;
+
+	float4 colXY, colYZ, colXZ;
+	VxgiGetColorFromPack(x, iy, z + (int)VxgiGridOffset.z, 0, colXY);
+	VxgiGetColorFromPack(iz, iy, x + (int)VxgiGridOffset.x, 1, colYZ);
+	VxgiGetColorFromPack(z, ix, y + (int)VxgiGridOffset.y, 2, colXZ);
+
+	float emissive = max(colXY.a, max(colYZ.a, colXZ.a));
+	float4 albedo = tex2D(VxgiVoxelAlbedoSamp, IN.Tex.xy);
+	return float4(albedo.rgb * emissive * mVXGIEmissiveIntensity, saturate(emissive));
+}
+
+// =============================================================================
+// Light injection (RSM sun + emissive + temporal feedback)
+// =============================================================================
+inline float2 VxgiCalcLightProjPos(float3 wpos, float2 offset)
+{
+	float3 pos0 = mul(float3(offset, 0.0f), VxgiLightBillboard) + wpos;
+	float4 lightPPos0 = mul(float4(pos0, 1.0f), VxgiLightVP);
+	return lightPPos0.xy / lightPPos0.w;
+}
+
+// Captures exact material emissive radiance from ray-mmd's G-buffer (Gbuffer7/8
+// alpha layer) for voxels intersecting the visible surface. This makes
+// MaterialMap-assigned emissive presets (including custom colors/intensities)
+// drive voxel GI without a second per-material effect assignment.
+inline float3 VxgiSampleGBufferEmissive(float3 wpos)
+{
+	float3 viewDir = normalize(wpos - CameraPosition);
+	if (dot(viewDir, viewDir) < 1e-8f)
+		return 0.0f;
+
+	float3 right = cross(float3(0.0f, 1.0f, 0.0f), viewDir);
+	if (dot(right, right) < 1e-4f)
+		right = cross(float3(1.0f, 0.0f, 0.0f), viewDir);
+	right = normalize(right);
+	float3 up = cross(viewDir, right);
+
+	float4 projConst = GetProjConstant();
+	float voxelHalf = VxgiVoxelWorldSize * 0.55f;
+	float3 bestEmission = 0.0f;
+	float bestLum = 0.0f;
+
+	[unroll]
+	for (int gy = -1; gy <= 1; ++gy)
+	{
+		[unroll]
+		for (int gx = -1; gx <= 1; ++gx)
+		{
+			float3 samplePos = wpos + (right * float(gx) + up * float(gy)) * (VxgiVoxelWorldSize * 0.32f);
+			float4 clipPos = mul(float4(samplePos, 1.0f), matViewProject);
+			if (clipPos.w <= 1e-4f)
+				continue;
+
+			float2 suv = (clipPos.xy / clipPos.w) * float2(0.5f, -0.5f) + 0.5f;
+			if (suv.x < 0.0f || suv.x > 1.0f || suv.y < 0.0f || suv.y > 1.0f)
+				continue;
+
+			float4 g8 = tex2Dlod(Gbuffer8Map, float4(suv, 0.0f, 0.0f));
+			if (DecodeLightModel(g8) != SHADINGMODELID_EMISSIVE)
+				continue;
+
+			float depth = g8.r;
+			if (!(depth > 1e-4f && depth < 1000.0f))
+				continue;
+
+			float3 viewPos = GetViewPosition(projConst, suv, depth);
+			float3 gWorld = mul(float4(viewPos, 1.0f), matViewInverse).xyz;
+			float3 d = abs(gWorld - wpos);
+			if (d.x >= voxelHalf || d.y >= voxelHalf || d.z >= voxelHalf)
+				continue;
+
+			float4 g7 = tex2Dlod(Gbuffer7Map, float4(suv, 0.0f, 0.0f));
+			float3 emission = DecodeGBufferEmissive(g7, g8);
+			float lum = dot(emission, float3(0.2126f, 0.7152f, 0.0722f));
+			if (lum > bestLum)
+			{
+				bestLum = lum;
+				bestEmission = emission;
+			}
+		}
+	}
+
+	return bestEmission;
+}
+
+float4 VxgiInjectLightVoxelPS(VxgiVSOut IN) : COLOR
+{
+	float2 uv = floor(IN.Tex.xy * float2(VXGI_TEX_WIDTH2, VXGI_TEX_HEIGHT2));
+	float x = uv.x % VXGI_VOXEL_SIZE;
+	float y = uv.y;
+	float z = floor(uv.x / VXGI_VOXEL_SIZE);
+	float3 vpos = float3(x, y, z);
+	float3 wpos = VxgiVoxelPointToWorldPosition(vpos);
+
+	float4 col = tex2D(VxgiVoxelWorkSamp, IN.Tex.xy);
+	float4 albedo = tex2D(VxgiVoxelAlbedoSamp, IN.Tex.xy);
+	col.a = max(albedo.a, col.a);
+	clip(col.a - 1.0e-4f);
+
+	// Visible ray-mmd emissive materials override the approximate manual voxel
+	// emission for matching voxels, preserving the exact preset color/intensity.
+	float3 gbufEmissive = VxgiSampleGBufferEmissive(wpos);
+	if (dot(gbufEmissive, float3(1.0f, 1.0f, 1.0f)) > 1e-4f)
+	{
+		col.rgb = gbufEmissive;
+		col.a = 1.0f;
+	}
+
+	// Optional ambient bounce injection (off by default; ray-mmd IBL already
+	// provides direct sky ambient).
+	if (mVXGIAmbientBounce > 0.0f)
+	{
+		float4 nrmEnc = tex2Dlod(VxgiVoxelNormalSampPoint, float4(IN.Tex.xy, 0.0f, 0.0f));
+		float3 vn = normalize(nrmEnc.xyz);
+		float hemi = max(vn.y * 0.5f + 0.5f, 0.0f);
+		col.rgb += albedo.rgb * mVXGISkyColor * (mVXGIAmbientBounce * hemi);
+	}
+
+	// Sun light from the RSM band rendered by the voxelizer.
+	float w = VxgiGridExtent * 0.5f;
+	float2 lightPPos0 = VxgiCalcLightProjPos(wpos, float2( w,  w));
+	float2 lightPPos1 = VxgiCalcLightProjPos(wpos, float2( w, -w));
+	float2 lightPPos2 = VxgiCalcLightProjPos(wpos, float2(-w, -w));
+	float2 lightPPos3 = VxgiCalcLightProjPos(wpos, float2(-w,  w));
+
+	float2 minPPos = min(lightPPos0, min(lightPPos1, min(lightPPos2, lightPPos3)));
+	float2 maxPPos = max(lightPPos0, max(lightPPos1, max(lightPPos2, lightPPos3)));
+	minPPos = saturate(minPPos * float2(0.5f, -0.5f) + 0.5f);
+	maxPPos = saturate(maxPPos * float2(0.5f, -0.5f) + 0.5f);
+
+	#define VXGI_RSM_STEP_COUNT 4
+	float2 vPPos = (maxPPos - minPPos) * (1.0f / (float)VXGI_RSM_STEP_COUNT);
+	float4 rsmcol = 0.0f;
+
+	for (int sx = 0; sx < VXGI_RSM_STEP_COUNT; ++sx)
+	{
+		for (int sy = 0; sy < VXGI_RSM_STEP_COUNT; ++sy)
+		{
+			float2 texCoord0 = vPPos * float2(sx, sy) + minPPos;
+
+			float2 texCoord = texCoord0;
+			texCoord.y = (texCoord.y + 3.0f) * 0.25f;
+			float4 lightND0 = tex2Dlod(VxgiVoxelPackNormalSamp, float4(texCoord, 0.0f, 0.0f));
+			float depth0 = lightND0.w;
+			float3 wpos0 = VxgiReconstructWPosFromLight(texCoord0, depth0);
+			float weight = (distance(wpos, wpos0) < VxgiGridExtent * 2.0f) ? 1.0f : 0.0f;
+
+			float4 col0 = tex2Dlod(VxgiVoxelPackSamp, float4(texCoord, 0.0f, 0.0f));
+			rsmcol += col0 * (weight * col0.a);
+		}
+	}
+	rsmcol.rgb /= max(rsmcol.a, 1.0e-4f);
+
+	float3 sunTint = float3(1.0f, 1.0f, 1.0f);
+#if SUN_LIGHT_ENABLE == 2
+	sunTint *= tex2Dlod(SkyLightMapSamp, float4(0.5f, 0.5f, 0.0f, 0.0f)).rgb;
+#endif
+	col.rgb += rsmcol.rgb * mVXGISunEnergyScale * sunTint * mSunIntensity;
+
+	// Previous-frame bounce feedback (temporal stability for secondary light).
+	float4 lastVoxel = VxgiGetLastFrameVoxel(vpos);
+	lastVoxel.a *= 0.9f;
+	col.rgb += lastVoxel.rgb * lastVoxel.a;
+
+	col.a = saturate(col.a);
+	return col;
+}
+
+// =============================================================================
+// Voxel radiance mip chain
+// =============================================================================
+float4 VxgiDownscalePS(VxgiVSOut IN, uniform sampler Samp) : COLOR
+{
+	const float Size = IN.Tex.w;
+	const float BaseSize = IN.Tex.w * 2.0f;
+	const float InvBaseSize2 = 1.0f / (IN.Tex.z * 4.0f);
+
+	float2 uv = floor(IN.Tex.xy * IN.Tex.zw);
+	float x = (uv.x % Size) * 2.0f;
+	float y = uv.y * 2.0f;
+	float z = floor(uv.x / Size) * 2.0f;
+
+	float oz0 = z * BaseSize;
+	float ox0 = x;
+	float oy0 = y / BaseSize;
+	float oz1 = (z + 1.0f) * BaseSize;
+	float ox1 = x + 1.0f;
+	float oy1 = (y + 1.0f) / BaseSize;
+
+	float4 col000 = tex2Dlod(Samp, float4(float2((ox0 + oz0) * InvBaseSize2, oy0), 0.0f, 0.0f));
+	float4 col010 = tex2Dlod(Samp, float4(float2((ox1 + oz0) * InvBaseSize2, oy0), 0.0f, 0.0f));
+	float4 col100 = tex2Dlod(Samp, float4(float2((ox0 + oz0) * InvBaseSize2, oy1), 0.0f, 0.0f));
+	float4 col110 = tex2Dlod(Samp, float4(float2((ox1 + oz0) * InvBaseSize2, oy1), 0.0f, 0.0f));
+
+	float4 col001 = tex2Dlod(Samp, float4(float2((ox0 + oz1) * InvBaseSize2, oy0), 0.0f, 0.0f));
+	float4 col011 = tex2Dlod(Samp, float4(float2((ox1 + oz1) * InvBaseSize2, oy0), 0.0f, 0.0f));
+	float4 col101 = tex2Dlod(Samp, float4(float2((ox0 + oz1) * InvBaseSize2, oy1), 0.0f, 0.0f));
+	float4 col111 = tex2Dlod(Samp, float4(float2((ox1 + oz1) * InvBaseSize2, oy1), 0.0f, 0.0f));
+
+	float3 col = col000.rgb * col000.a + col100.rgb * col100.a;
+	col += col010.rgb * col010.a + col110.rgb * col110.a;
+	col += col001.rgb * col001.a + col101.rgb * col101.a;
+	col += col011.rgb * col011.a + col111.rgb * col111.a;
+
+	float alpha = col000.a + col100.a + col010.a + col110.a
+		+ col001.a + col101.a + col011.a + col111.a;
+
+	col /= max(alpha, 1e-4f);
+	return float4(col, saturate(alpha * 0.125f));
+}
+
+// =============================================================================
+// Secondary bounce and SH probe construction
+// =============================================================================
+float4 VxgiGenerateBouncePS(VxgiVSOut IN) : COLOR
+{
+	int2 uv = floor(IN.Tex.xy * float2(VXGI_TEX_WIDTH2, VXGI_TEX_HEIGHT2 * VXGI_DIRECTION_NUM));
+
+	int x = uv.x % VXGI_VOXEL_SIZE;
+	int y = uv.y / VXGI_DIRECTION_NUM;
+	int z = uv.x / VXGI_VOXEL_SIZE;
+
+	float2 vxTexcoord = float2(IN.Tex.x, (y + 0.5f) * (1.0f / VXGI_TEX_HEIGHT2));
+	float4 albedo = tex2D(VxgiVoxelAlbedoSamp, vxTexcoord);
+	clip(albedo.a - 1.0e-4f);
+
+	float3 n = normalize(tex2D(VxgiVoxelNormalSampPoint, vxTexcoord).xyz);
+	float3 vpos = float3(x, y, z);
+	float3 wpos = VxgiVoxelPointToWorldPosition(vpos);
+	float3 dv = VxgiGetUniformVector(uv.y % VXGI_DIRECTION_NUM);
+	float3 rv = VxgiRotateDirection(n, dv);
+	float4 col = VxgiConeTrace(wpos, rv, n);
+
+	col.rgb *= mVXGIBounceIntensity;
+	col *= dv.z;
+	col.a = 1.0f;
+	col *= albedo;
+
+	return col;
+}
+
+float4 VxgiGatherBouncePS(VxgiVSOut IN) : COLOR
+{
+	float2 uv0 = floor(IN.Tex.xy * float2(VXGI_TEX_WIDTH2, VXGI_TEX_HEIGHT2));
+	uv0.y *= VXGI_DIRECTION_NUM;
+
+	float2 k = float2(1.0f / VXGI_TEX_WIDTH2, 1.0f / (VXGI_TEX_HEIGHT2 * VXGI_DIRECTION_NUM));
+
+	float4 col = 0.0f;
+	[unroll]
+	for (int i = 0; i < VXGI_DIRECTION_NUM; ++i)
+	{
+		float2 uv1 = (uv0 + float2(0.0f, i)) * k;
+		float4 col1 = tex2D(VxgiBounceWorkSamp, uv1);
+		col += float4(col1.rgb, 1.0f) * col1.a;
+	}
+
+	col.rgb *= (1.0f / VXGI_DIRECTION_NUM * PI);
+	col.a *= (1.0f / VXGI_DIRECTION_NUM);
+
+	return col;
+}
+
+float4 VxgiSynthLightPS(VxgiVSOut IN) : COLOR
+{
+	float4 light1st = tex2D(VxgiVoxelSamp2Point, IN.Tex.xy);
+	float4 light2nd = tex2D(VxgiBounceSamp, IN.Tex.xy);
+	float4 albedo = tex2D(VxgiVoxelAlbedoSamp, IN.Tex.xy);
+
+	float4 col = float4(albedo.rgb * light2nd.rgb * light2nd.a, albedo.a);
+	float lightAlpha = max(light2nd.a - col.a, 0.0f);
+	col += float4(light2nd.rgb, 1.0f) * lightAlpha;
+
+	col = light1st + col;
+	col.a = saturate(col.a);
+	return col;
+}
+
+float4 VxgiCopyVoxelPS(VxgiVSOut IN, uniform sampler smp) : COLOR
+{
+	return tex2D(smp, IN.Tex.xy);
+}
+
+float4 VxgiGenerateLightProbePS(VxgiVSOut IN) : COLOR
+{
+	int2 uv = floor(IN.Tex.xy * float2(VXGI_TEX_WIDTH2, VXGI_TEX_HEIGHT2 * VXGI_DIRECTION_NUM));
+
+	int x = uv.x % VXGI_VOXEL_SIZE;
+	int y = uv.y / VXGI_DIRECTION_NUM;
+	int z = uv.x / VXGI_VOXEL_SIZE;
+
+	float3 vpos = float3(x, y, z);
+	float3 wpos = VxgiVoxelPointToWorldPosition(vpos);
+	float3 v = VxgiGetSphericalVector(uv.y % VXGI_DIRECTION_NUM);
+	return VxgiConeTrace(wpos, v, v);
+}
+
+float4 VxgiGatherLightProbePS(VxgiVSOut IN) : COLOR
+{
+	int2 uv0 = floor(IN.Tex.xy * float2(VXGI_TEX_WIDTH2, VXGI_TEX_HEIGHT2 * 4));
+	float x = uv0.x % VXGI_VOXEL_SIZE;
+	float y = uv0.y % VXGI_TEX_HEIGHT2;
+	float z = floor((float)uv0.x / (float)VXGI_VOXEL_SIZE);
+
+	int ch = floor((float)uv0.y / (float)VXGI_TEX_HEIGHT2);
+	uv0.y = y * VXGI_DIRECTION_NUM;
+
+	float4 mask = VxgiChannelToMask(ch);
+	float2 k = float2(1.0f / VXGI_TEX_WIDTH2, 1.0f / (VXGI_TEX_HEIGHT2 * VXGI_DIRECTION_NUM));
+
+	float4 coef = 0.0f;
+	[unroll]
+	for (int i = 0; i < VXGI_DIRECTION_NUM; ++i)
+	{
+		float2 uv1 = (uv0 + float2(0.0f, i)) * k;
+		float4 col1 = tex2D(VxgiBounceWorkSamp, uv1);
+		col1 = float4(col1.rgb, 1.0f) * col1.a;
+		float3 v = VxgiGetSphericalVector(i);
+		coef += VxgiCalcSHCoef(col1, v, mask);
+	}
+
+	coef *= (1.0f / VXGI_DIRECTION_NUM);
+
+#if VXGI_TEMPORAL_ENABLED
+	float3 lastVoxelTex = VxgiGetLastFrameVoxelTexCoord(float3(x, y, z));
+	lastVoxelTex.y = (lastVoxelTex.y + ch) * 0.25f;
+	float4 lastCoef = tex2D(VxgiBackupVoxelSHSamp, lastVoxelTex.xy);
+	float rate = lastVoxelTex.z * (VxgiIsNotTimeToReset() ? 1.0f : 0.0f);
+	coef = lerp(coef, lastCoef, rate * mVXGIProbeReprojectionRate);
+#endif
+
+	return coef;
+}
+
+float4 VxgiCopyMatrixPS(VxgiVSOut IN) : COLOR
+{
+	int x = floor(IN.Tex.x * VXGI_MATRIX_BUFFER_SIZE);
+	if (x < 4)
+		return matViewProject[x];
+	return float4(VxgiGridCenterPosition, VXGI_VOXEL_WORLD_SIZE);
+}
+
+// =============================================================================
+// Screen-space GI gather (feeds SSGIMap -> shared SSGI blur chain)
+// =============================================================================
+float4 SSGIPassPS(in float4 uvCoord : TEXCOORD0, in float3 viewDir : TEXCOORD1) : COLOR
+{
+	float2 uv = uvCoord.xy;
+	float z = GetSSGILinearDepth(uv);
+	if (!(z > 1e-4f && z < 1000.0f))
+		return 0.0f;
+
+	MaterialParam mat;
+	DecodeGbuffer(
+		tex2Dlod(Gbuffer5Map, float4(uv, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer6Map, float4(uv, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer7Map, float4(uv, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer8Map, float4(uv, 0.0f, 0.0f)),
+		mat);
+
+	if (mat.lightModel == SHADINGMODELID_GLASS)
+		return 0.0f;
+
+	float4 projInfo = GetProjConstant();
+	float3 viewPos = GetViewPosition(projInfo, uv, z);
+	float3 wpos = mul(float4(viewPos, 1.0f), matViewInverse).xyz;
+	float3 n = normalize(mul(mat.normal, (float3x3)matViewInverse));
+	float3 V = normalize(CameraPosition - wpos);
+	float3 refDir = normalize(reflect(-V, n));
+
+	float4 colSpecSh, colSss;
+	float4 colDiff = VxgiSampleSH(wpos, n, refDir, colSpecSh, colSss);
+
+	float a = max(1.0f - mat.smoothness, 1e-3f);
+	float A = 1.0f / ((0.5f - 2.0f / (3.0f * PI)) * a * a + 1.0f);
+	colDiff.rgb *= mVXGIIndirectLightIntensity * A;
+
+	bool isSkin = (mat.lightModel == SHADINGMODELID_SKIN || mat.lightModel == SHADINGMODELID_SUBSURFACE);
+	if (isSkin)
+		colDiff.rgb = lerp(colDiff.rgb, colSss.rgb, 0.5f * 0.5f);
+
+	return float4(clamp(colDiff.rgb, 0.0f, 100.0f), 1.0f);
+}
+
+// =============================================================================
+// Optional cone-traced specular GI
+// =============================================================================
+float4 VxgiSpecularPS(in float4 uvCoord : TEXCOORD0, in float3 viewDir : TEXCOORD1) : COLOR
+{
+#if VXGI_SPECULAR_ENABLE
+	float2 uv = uvCoord.xy;
+	float z = GetSSGILinearDepth(uv);
+	if (!(z > 1e-4f && z < 1000.0f))
+		return 0.0f;
+
+	MaterialParam mat;
+	DecodeGbuffer(
+		tex2Dlod(Gbuffer5Map, float4(uv, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer6Map, float4(uv, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer7Map, float4(uv, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer8Map, float4(uv, 0.0f, 0.0f)),
+		mat);
+
+	if (mat.lightModel == SHADINGMODELID_GLASS || mat.lightModel == SHADINGMODELID_EMISSIVE)
+		return 0.0f;
+
+	float4 projInfo = GetProjConstant();
+	float3 viewPos = GetViewPosition(projInfo, uv, z);
+	float3 wpos = mul(float4(viewPos, 1.0f), matViewInverse).xyz;
+	float3 n = normalize(mul(mat.normal, (float3x3)matViewInverse));
+	float3 V = normalize(CameraPosition - wpos);
+	float3 R = normalize(reflect(-V, n));
+
+	// Push the cone origin one voxel off the surface along N+R to avoid self-hit.
+	float4 col = VxgiConeTrace(wpos + (n + R) * (VxgiVoxelWorldSize * 0.5f), R, n);
+	return float4(clamp(col.rgb, 0.0f, 100.0f), 1.0f);
+#else
+	return 0.0f;
+#endif
+}
+
+float4 VxgiSpecularBlurPS(
+	in float2 uvCoord : TEXCOORD0,
+	uniform sampler source,
+	uniform float2 direction) : COLOR
+{
+#if VXGI_SPECULAR_ENABLE
+	float z = GetSSGILinearDepth(uvCoord);
+	if (!(z > 1e-4f && z < 1000.0f))
+		return 0.0f;
+
+	float4 projInfo = GetProjConstant();
+	float3 nC = GetSSGINormal(uvCoord);
+	float3 pC = GetViewPosition(projInfo, uvCoord, z);
+	float2 stepUV = direction * ViewportOffset2;
+
+	static const float weights[3] = { 0.227027f, 0.194594f, 0.121621f };
+	float3 sum = 0.0f;
+	float wsum = 0.0f;
+
+	[unroll]
+	for (int i = -2; i <= 2; ++i)
+	{
+		float w = (i == 0) ? weights[0] : ((i == 1 || i == -1) ? weights[1] : weights[2]);
+		float2 tap = uvCoord + stepUV * (float)i;
+		float zT = GetSSGILinearDepth(tap);
+		if (!(zT > 1e-4f && zT < 1000.0f))
+			continue;
+
+		float3 nT = GetSSGINormal(tap);
+		float3 pT = GetViewPosition(projInfo, tap, zT);
+		float planeDist = abs(dot(nC, pT - pC));
+		float planeWeight = BilateralPlaneWeight(planeDist, max(z * 0.05f, 0.5f));
+		float depthWeight = BilateralDepthWeight(zT, z, max(z * 0.08f, 0.8f));
+		float normalWeight = max(dot(nT, nC), 0.0f);
+		float weight = w * max(planeWeight, depthWeight * 0.4f) * normalWeight;
+
+		sum += tex2Dlod(source, float4(tap, 0.0f, 0.0f)).rgb * weight;
+		wsum += weight;
+	}
+
+	return float4(sum / max(wsum, 1e-4f), 1.0f);
+#else
+	return 0.0f;
+#endif
+}
+
+// =============================================================================
+// Final GI resolve and additive composite
+// =============================================================================
+float4 SSGIFinalCombinePS(in float2 uvCoord : TEXCOORD0, in float3 viewDir : TEXCOORD1) : COLOR
+{
+	float zCenter = GetSSGILinearDepth(uvCoord);
+	if (!(zCenter > 1e-4f && zCenter < 1000.0f))
+		return 0.0f;
+
+	MaterialParam mat;
+	DecodeGbuffer(
+		tex2Dlod(Gbuffer5Map, float4(uvCoord, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer6Map, float4(uvCoord, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer7Map, float4(uvCoord, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer8Map, float4(uvCoord, 0.0f, 0.0f)),
+		mat);
+
+	if (mat.lightModel == SHADINGMODELID_GLASS)
+		return 0.0f;
+
+	float3 rawGi = clamp(tex2Dlod(SSGIMapSamp, float4(uvCoord, 0.0f, 0.0f)).rgb, 0.0f, 100.0f);
+	bool isSkin = (mat.lightModel == SHADINGMODELID_SKIN || mat.lightModel == SHADINGMODELID_SUBSURFACE);
+
+#if SSDO_QUALITY > 0
+	float rawAO = tex2Dlod(SSDOMapSamp, float4(uvCoord, 0.0f, 0.0f)).w;
+	float occlusion = (mat.lightModel == SHADINGMODELID_GLASS || mat.lightModel == SHADINGMODELID_EYE) ? 1.0f : rawAO;
+	occlusion = isSkin ? lerp(1.0f, occlusion, SKIN_AO_STRENGTH) : (occlusion * occlusion);
+#else
+	float occlusion = 1.0f;
+#endif
+
+	float3 camDir = normalize(viewDir);
+	float NdV = saturate(dot(mat.normal, camDir));
+
+	[branch]
+	if (isSkin)
+	{
+		rawGi = (rawGi / (1.0f + rawGi * 0.05f)) * mat.albedo;
+		rawGi *= 1.0f + SKIN_GI_COMPENSATION * saturate(dot(rawGi, float3(0.299f, 0.587f, 0.114f)));
+	}
+	else if (mat.lightModel == SHADINGMODELID_CLOTH)
+	{
+		rawGi *= mat.albedo + mat.customDataB * (pow(1.0f - NdV, 4.0f) * mat.customDataA);
+	}
+	else if (mat.lightModel == SHADINGMODELID_CLEAR_COAT || mat.lightModel == SHADINGMODELID_EYE)
+	{
+		rawGi *= mat.albedo * (1.0f - mat.customDataA * (0.04f + 0.96f * pow(1.0f - NdV, 5.0f)));
+	}
+	else
+	{
+		rawGi = (rawGi / (1.0f + rawGi * 0.05f)) * mat.albedo;
+	}
+
+	float3 multiBounce = isSkin
+		? (1.0f + (mat.albedo * 2.2f) / max(1.0f - mat.albedo * 0.5f, 0.1f))
+		: (1.0f + (mat.albedo * 1.85f) / max(1.0f - mat.albedo * 0.6f, 0.1f));
+	rawGi *= multiBounce;
+
+#if VXGI_SPECULAR_ENABLE
+	float3 specGi = 0.0f;
+	if (mat.lightModel != SHADINGMODELID_GLASS && mat.lightModel != SHADINGMODELID_EMISSIVE)
+	{
+		float3 specRad = tex2Dlod(VxgiSpecMapSamp, float4(uvCoord, 0.0f, 0.0f)).rgb;
+		float3 F = mat.specular + (1.0f - mat.specular) * pow5(1.0f - NdV);
+		float a = max(1.0f - mat.smoothness, 1e-3f);
+		float g = exp2(-4.0f * a);
+		specGi = specRad * F * g * mVXGISpecularIntensity;
+	}
+#endif
+
+	float receiverVis = tex2Dlod(SSGIVisibilityMapSamp, float4(uvCoord, 0.0f, 0.0f)).a;
+	float intensity = mSSGIIntensity * mVXGILightingControllerScale;
+#if VXGI_SPECULAR_ENABLE
+	return float4(clamp((rawGi + specGi) * intensity * occlusion * receiverVis, 0.0f, 100.0f), 0.0f);
+#else
+	return float4(clamp(rawGi * intensity * occlusion * receiverVis, 0.0f, 100.0f), 0.0f);
+#endif
+}
+
+// =============================================================================
+// Voxel / probe debug visualization
+// =============================================================================
+float4 VxgiDebugPS(in float2 uvCoord : TEXCOORD0, in float3 viewDir : TEXCOORD1) : COLOR
+{
+#if VXGI_DEBUG_MODE == 1
+	float4 projInfo = GetProjConstant();
+	float3 viewPos = GetViewPosition(projInfo, uvCoord, 1.0f);
+	float3 worldPoint = mul(float4(viewPos, 1.0f), matViewInverse).xyz;
+	float3 rayW = normalize(worldPoint - CameraPosition);
+
+	float3 gridMin = VxgiGridCenterPosition - VxgiGridExtent * 0.5f;
+	float3 gridMax = VxgiGridCenterPosition + VxgiGridExtent * 0.5f;
+	float3 signDir = float3(
+		rayW.x >= 0.0f ? 1.0f : -1.0f,
+		rayW.y >= 0.0f ? 1.0f : -1.0f,
+		rayW.z >= 0.0f ? 1.0f : -1.0f);
+	float3 invR = 1.0f / (rayW + signDir * 1e-5f);
+	float3 t0 = (gridMin - CameraPosition) * invR;
+	float3 t1 = (gridMax - CameraPosition) * invR;
+	float3 tmin = min(t0, t1);
+	float3 tmax = max(t0, t1);
+	float tbegin = max(max(tmin.x, tmin.y), max(tmin.z, 0.0f));
+	float tend = min(min(tmax.x, tmax.y), tmax.z);
+	if (tend < tbegin)
+		return float4(0.0f, 0.0f, 0.05f, 1.0f);
+
+	float3 pos = CameraPosition + rayW * tbegin;
+	float3 offset1 = (sign(rayW) * VxgiVoxelWorldSize * 0.5f) * invR;
+	float3 tnext0 = abs(VxgiVoxelWorldSize * invR);
+	float t2 = min(tnext0.x, min(tnext0.y, tnext0.z));
+
+	float4 col = 0.0f;
+	const int LOOP_COUNT = 128;
+	for (int i = 0; i < LOOP_COUNT; ++i)
+	{
+		float3 hitblock = VxgiGetAlignedVoxelPosition(pos);
+		float4 col0 = VxgiGetPointVoxelColor(hitblock);
+		float a0 = col0.a * max(1.0f - col.a, 0.0f);
+		col.rgb = (col.rgb * col.a + col0.rgb * a0) / max(col.a + a0, 1e-4f);
+		col.a = saturate(col.a + a0);
+
+		float3 dif = (hitblock - pos) * invR;
+		float3 tnear = offset1 + dif;
+		float3 tt = (tnear.x < tnear.y) ? tnear.xyz : tnear.yxz;
+		tt = (tt.y < tt.z) ? tt.xyz : ((tt.x < tt.z) ? tt.xzy : tt.zxy);
+		pos = pos + rayW * ((tt.x + min(tt.y, tt.x + t2)) * 0.5f);
+	}
+	col.a *= 0.75f;
+	return float4(saturate(col.rgb) * 2.0f, 1.0f);
+#elif VXGI_DEBUG_MODE == 2
+	float z = GetSSGILinearDepth(uvCoord);
+	if (!(z > 1e-4f && z < 1000.0f))
+		return 0.0f;
+
+	MaterialParam mat;
+	DecodeGbuffer(
+		tex2Dlod(Gbuffer5Map, float4(uvCoord, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer6Map, float4(uvCoord, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer7Map, float4(uvCoord, 0.0f, 0.0f)),
+		tex2Dlod(Gbuffer8Map, float4(uvCoord, 0.0f, 0.0f)),
+		mat);
+
+	float4 projInfo = GetProjConstant();
+	float3 viewPos = GetViewPosition(projInfo, uvCoord, z);
+	float3 wpos = mul(float4(viewPos, 1.0f), matViewInverse).xyz;
+	float3 n = normalize(mul(mat.normal, (float3x3)matViewInverse));
+	float3 V = normalize(CameraPosition - wpos);
+	float4 colSpecSh, colSss;
+	float4 diff = VxgiSampleSH(wpos, n, normalize(reflect(-V, n)), colSpecSh, colSss);
+	return float4(clamp(diff.rgb * 4.0f, 0.0f, 10.0f), 1.0f);
+#else
+	return 0.0f;
+#endif
+}
+
+#endif // RAY_MMD_VXGI_MAIN_FXSUB

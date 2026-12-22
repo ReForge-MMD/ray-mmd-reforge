@@ -8,7 +8,9 @@
 #ifndef RAY_MMD_POST_PROCESS_SSGI_FXSUB
 #define RAY_MMD_POST_PROCESS_SSGI_FXSUB
 
-#if GI_ENABLE == 3
+#if GI_ENABLE == 4
+#	include "shader/GI/VXGI/VXGI_Main.fxsub"
+#elif GI_ENABLE == 3
 #	include "shader/GI/SSPT/SSPT_Main.fxsub"
 #else
 #	include "shader/GI/SSGI/SSGI_Main.fxsub"

@@ -24,6 +24,21 @@ currently unverified. It is not a bug list; use the issue tracker for that.
 - **SSR roughness**: reflections are prefiltered from a four-level radiance
   pyramid, not from a true GGX convolution. Very rough reflections are an
   approximation.
+- **VXGI (`GI_ENABLE 4`)**: the voxel grid is finite (64^3 voxels, centered on
+  `ray.x` and snapped to voxel boundaries). Geometry outside the grid receives
+  no voxel GI. Only sun light (RSM) and voxelized emissive materials inject
+  radiance; ray-mmd local lights are shaded directly through `LightMap` but are
+  not injected into the voxel volume. Visible emissive materials are captured
+  automatically from Gbuffer7/8 (exact preset color and intensity); only
+  off-screen or occluded emitters need `Shader/GI/VXGI/VxgiVoxelizeEmissive.fx`
+  assigned on the `VoxelPackRT` MME tab.
+  Temporal probe reprojection assumes a stationary grid and static geometry;
+  disable `VXGI_TEMPORAL_REPROJECTION` for moving stages. The atlas set is
+  VRAM-heavy (roughly 100+ MB at 1080p including the 4096x896 bounce workspace
+  and screen-space specular buffers).
+- **VXGI specular**: cone-traced specular uses the same voxel radiance as
+  diffuse GI and complements SSR/IBL; it is not a full BRDF specular voxel
+  representation and does not replace SSR for mirror reflections.
 
 ## Verification gaps
 
@@ -39,6 +54,10 @@ currently unverified. It is not a bug list; use the issue tracker for that.
   tolerance. They are not a pixel-exact regression gate.
 - Performance budgets are measured with PresentMon on a fixed scene; they are
   not a per-pass GPU profile.
+- The VXGI passes are compiled and linted through the CI profiles (`vxgi`,
+  `vxgi_low`, `vxgi_high_debug`) but have not been executed in MMD on a GPU
+  runner yet; runtime pass routing, `DefaultEffect` voxelization and atlas
+  memory usage still need a real MMD smoke test.
 
 ## Configuration caveats
 

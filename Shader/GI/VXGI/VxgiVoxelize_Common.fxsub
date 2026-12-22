@@ -1,0 +1,285 @@
+// =============================================================================
+// Ray-MMD ReForge: VXGI Voxelizer Model Effect
+// =============================================================================
+// Adapted from ikVXGI v002a Voxelize/Voxelize_common.fxsub. Renders each model
+// once per axis into a projected voxel atlas and once into a light-space RSM
+// band. Assigned automatically to VxgiVoxelPackRT through DefaultEffect.
+
+#ifndef RAY_MMD_VXGI_VOXELIZE_COMMON_FXSUB
+#define RAY_MMD_VXGI_VOXELIZE_COMMON_FXSUB
+
+#include "../../../ray.conf"
+#include "../../../ray_advanced.conf"
+#include "../../Core/math.fxsub"
+#include "../../Core/common.fxsub"
+
+#define VXGI_MODEL_EFFECT
+#include "VXGI_Common.fxsub"
+
+float4 TextureAddValue  : ADDINGTEXTURE;
+float4 TextureMulValue  : MULTIPLYINGTEXTURE;
+
+texture ObjectTexture : MATERIALTEXTURE;
+sampler ObjTexSampler = sampler_state {
+	texture = <ObjectTexture>;
+	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = LINEAR;
+	AddressU = WRAP; AddressV = WRAP;
+};
+
+// MMD's built-in sampler slots must remain declared.
+sampler MMDSamp0 : register(s0);
+sampler MMDSamp1 : register(s1);
+sampler MMDSamp2 : register(s2);
+
+shared texture VxgiVoxelPackNormal : RENDERCOLORTARGET;
+
+static float4x4 matLightWV = mul(matWorld, VxgiLightV);
+static float4x4 matLightWVP = mul(matLightWV, VxgiLightP);
+
+float4x4 VxgiCreateViewMatrix(float3 forward)
+{
+	float3 right = cross(float3(0.0f, 1.0f, 0.0f), forward);
+	right = normalize(length(right) < 0.5f ? cross(float3(1.0f, 0.0f, 0.0f), forward) : right);
+
+	float3x3 m;
+	m[2].xyz = forward;
+	m[0].xyz = right;
+	m[1].xyz = normalize(cross(forward, right));
+
+	float3x3 matRot = transpose(m);
+	float3 pos = VxgiGridCenterPosition - forward * VxgiGridExtent * 0.5f;
+
+	return float4x4(
+		matRot[0], 0.0f,
+		matRot[1], 0.0f,
+		matRot[2], 0.0f,
+		mul(-pos, matRot), 1.0f);
+}
+
+static float4x4 matVxgiProj = {
+	1.0f / (VxgiGridExtent * 0.5f), 0.0f, 0.0f, 0.0f,
+	0.0f, 1.0f / (VxgiGridExtent * 0.5f), 0.0f, 0.0f,
+	0.0f, 0.0f, 1.0f / VxgiGridExtent, 0.0f,
+	0.0f, 0.0f, 0.0f, 1.0f
+};
+
+static float4x4 matWVPxy = mul(mul(matWorld, VxgiCreateViewMatrix(float3(0.0f, 0.0f, 1.0f))), matVxgiProj);
+static float4x4 matWVPyz = mul(mul(matWorld, VxgiCreateViewMatrix(float3(1.0f, 0.0f, 0.0f))), matVxgiProj);
+static float4x4 matWVPxz = mul(mul(matWorld, VxgiCreateViewMatrix(float3(0.0f, 1.0f, 0.0f))), matVxgiProj);
+
+struct VxgiVoxelVSOutput
+{
+	float4 Pos     : POSITION;
+	float3 Normal  : TEXCOORD0;
+	float2 Tex     : TEXCOORD1;
+	float4 GridPos : TEXCOORD2;
+	float4 PPos    : TEXCOORD3;
+};
+
+struct VxgiVoxelPSOutput
+{
+	float4 Color  : COLOR0;
+	float4 Normal : COLOR1;
+	float Depth   : DEPTH;
+};
+
+struct VxgiRsmPSOutput
+{
+	float4 Color  : COLOR0;
+	float4 Normal : COLOR1;
+};
+
+VxgiVoxelVSOutput VxgiDrawObject_VS(
+	float4 Pos    : POSITION,
+	float3 Normal : NORMAL,
+	float2 Tex    : TEXCOORD0,
+	uniform int mode)
+{
+	VxgiVoxelVSOutput Out = (VxgiVoxelVSOutput)0;
+
+	float3 n = normalize(mul(Normal, (float3x3)matWorld));
+	float3 gpos = mul(Pos, matWorld).xyz - VxgiGridCenterPosition;
+
+	float3 coef = 0.0f;
+	if (mode == 0)
+	{
+		Out.Pos = mul(Pos, matWVPxy);
+		coef = float3(gpos.z, n.z, VxgiGridOffset.z);
+	}
+	else if (mode == 1)
+	{
+		Out.Pos = mul(Pos, matWVPyz);
+		coef = float3(gpos.x, n.x, VxgiGridOffset.x);
+	}
+	else
+	{
+		Out.Pos = mul(Pos, matWVPxz);
+		coef = float3(gpos.y, n.y, VxgiGridOffset.y);
+	}
+
+	// Pack three orthographic projections into the top three quarters of the target.
+	Out.Pos.y = (Out.Pos.y + (3.0f - mode * 2.0f) * Out.Pos.w) * (1.0f / 4.0f);
+
+	Out.GridPos.x = coef.x * VxgiInvVoxelWorldSize + (VXGI_VOXEL_SIZE * 0.5f) + coef.z;
+	Out.GridPos.w = 0.0f;
+
+	Out.PPos = Out.Pos;
+	Out.Normal = n;
+	Out.Tex = Tex;
+
+	return Out;
+}
+
+int VxgiStochasticOrder(float2 ppos, int grid, int randomseed, out float depth)
+{
+	int2 part = floor(ppos + 0.5f) % VXGI_VOXEL_SIZE_SQRT;
+	int index = part.y * VXGI_VOXEL_SIZE_SQRT + part.x;
+
+	int gridDist = (index - grid + VXGI_VOXEL_SIZE) % VXGI_VOXEL_SIZE;
+
+	int hit8 = gridDist;
+	int hit4 = (gridDist % 4 + (gridDist / 8) % 4);
+	int hit2 = (gridDist % 2 + (gridDist / 8) % 2);
+	float priority = (hit8 != 0) + (hit4 != 0) + (hit2 != 0);
+	depth = (priority * 256.0f + (randomseed % 256)) * (1.0f / (256.0f * 4.0f));
+
+	return grid;
+}
+
+VxgiVoxelPSOutput VxgiDrawObject_PS(
+	VxgiVoxelVSOutput IN,
+	uniform bool useTexture,
+	uniform int mode)
+{
+	float2 ppos = (IN.PPos.xy / IN.PPos.w * float2(0.5f, -0.5f) + 0.5f) * ViewportSize.xy;
+	if (floor(ppos.y / VXGI_TEX_HEIGHT) != mode)
+		discard;
+
+	int grid = floor(IN.GridPos.x + 0.5f);
+	if (grid < 0 || grid >= VXGI_VOXEL_SIZE)
+		discard;
+
+	float depth;
+	int patternNo = VxgiStochasticOrder(ppos, grid, (int)IN.GridPos.w, depth) * 4 + mode;
+
+	float4 Color = MaterialDiffuse;
+	float4 TexColor = float4(1.0f, 1.0f, 1.0f, MaterialDiffuse.a);
+	if (useTexture)
+	{
+		TexColor = tex2D(ObjTexSampler, IN.Tex);
+		float4 MorphColor = TexColor * TextureMulValue + TextureAddValue;
+		float MorphRate = TextureMulValue.a + TextureAddValue.a;
+		TexColor.rgb = lerp(1.0f, MorphColor.rgb, MorphRate);
+		Color *= TexColor;
+	}
+
+	clip(Color.a - VXGI_ALPHA_THRESHOLD);
+
+	float3 albedoLinear = srgb2linear(saturate(Color.rgb));
+
+	float emissiveIntensity = 0.0f;
+#if defined(VXGI_FORCE_EMISSIVE)
+	emissiveIntensity = luminance(albedoLinear);
+#else
+	emissiveIntensity = opadd ? luminance(albedoLinear) : 0.0f;
+#endif
+
+	int attribute = floor(saturate(emissiveIntensity) * 127.0f) * 2 + (opadd ? 0 : 1);
+
+	VxgiVoxelPSOutput Out;
+	Out.Color = float4(albedoLinear, attribute * (1.0f / 255.0f));
+	Out.Normal = float4(normalize(IN.Normal), patternNo);
+	Out.Depth = depth;
+	return Out;
+}
+
+VxgiVoxelVSOutput VxgiDrawRSM_VS(
+	float4 Pos    : POSITION,
+	float3 Normal : NORMAL,
+	float2 Tex    : TEXCOORD0)
+{
+	VxgiVoxelVSOutput Out = (VxgiVoxelVSOutput)0;
+
+	const int mode = 3;
+	Out.Pos = mul(Pos, matLightWVP);
+	Out.Pos.w *= (opadd ? 0.0f : 1.0f);
+	Out.Pos.y = (Out.Pos.y + (3.0f - mode * 2.0f) * Out.Pos.w) * (1.0f / 4.0f);
+
+	Out.PPos = Out.Pos;
+	Out.GridPos.x = mul(Pos, matLightWV).z;
+	Out.Normal = mul(Normal, (float3x3)matWorld);
+	Out.Tex = Tex;
+
+	return Out;
+}
+
+VxgiRsmPSOutput VxgiDrawRSM_PS(VxgiVoxelVSOutput IN, uniform bool useTexture)
+{
+	const int mode = 3;
+	float2 ppos = (IN.PPos.xy / IN.PPos.w * float2(0.5f, -0.5f) + 0.5f) * ViewportSize.xy;
+	if (floor(ppos.y / VXGI_TEX_HEIGHT) != mode)
+		discard;
+
+	float4 Color = MaterialDiffuse;
+	if (useTexture)
+	{
+		float4 TexColor = tex2D(ObjTexSampler, IN.Tex);
+		float4 MorphColor = TexColor * TextureMulValue + TextureAddValue;
+		float MorphRate = TextureMulValue.a + TextureAddValue.a;
+		TexColor.rgb = lerp(1.0f, MorphColor.rgb, MorphRate);
+		Color *= TexColor;
+	}
+
+	float3 N = normalize(IN.Normal);
+	float diffuse = saturate(dot(N, -SunDirection));
+	clip(Color.a - VXGI_ALPHA_THRESHOLD);
+
+	VxgiRsmPSOutput Out;
+	Out.Color = float4(srgb2linear(saturate(Color.rgb)) * SunColor * diffuse, 1.0f);
+	Out.Normal = float4(N, IN.GridPos.x);
+	return Out;
+}
+
+#define VXGI_VOXEL_RENDER_MODE AlphaTestEnable = FALSE; AlphaBlendEnable = FALSE; CullMode = NONE;
+
+#define VXGI_OBJECT_TEC(name, mmdpass, tex) \
+	technique name < string MMDPass = mmdpass; \
+		string Script = \
+			"RenderColorTarget0=; RenderColorTarget1=VxgiVoxelPackNormal;" \
+			"Pass=DrawObject;" \
+			"Pass=DrawObjectYZ;" \
+			"Pass=DrawObjectXZ;" \
+			"Pass=DrawRSM;" \
+			"RenderColorTarget1=;" \
+		; \
+	> { \
+		pass DrawObject { \
+			VXGI_VOXEL_RENDER_MODE \
+			VertexShader = compile vs_3_0 VxgiDrawObject_VS(0); \
+			PixelShader  = compile ps_3_0 VxgiDrawObject_PS(tex, 0); \
+		} \
+		pass DrawObjectYZ { \
+			VXGI_VOXEL_RENDER_MODE \
+			VertexShader = compile vs_3_0 VxgiDrawObject_VS(1); \
+			PixelShader  = compile ps_3_0 VxgiDrawObject_PS(tex, 1); \
+		} \
+		pass DrawObjectXZ { \
+			VXGI_VOXEL_RENDER_MODE \
+			VertexShader = compile vs_3_0 VxgiDrawObject_VS(2); \
+			PixelShader  = compile ps_3_0 VxgiDrawObject_PS(tex, 2); \
+		} \
+		pass DrawRSM { \
+			AlphaTestEnable = FALSE; AlphaBlendEnable = FALSE; CullMode = NONE; \
+			VertexShader = compile vs_3_0 VxgiDrawRSM_VS(); \
+			PixelShader  = compile ps_3_0 VxgiDrawRSM_PS(tex); \
+		} \
+	}
+
+VXGI_OBJECT_TEC(MainTec0, "object", use_texture)
+VXGI_OBJECT_TEC(MainTecBS0, "object_ss", use_texture)
+
+technique EdgeTec < string MMDPass = "edge"; > {}
+technique ShadowTec < string MMDPass = "shadow"; > {}
+technique ZplotTec < string MMDPass = "zplot"; > {}
+
+#endif // RAY_MMD_VXGI_VOXELIZE_COMMON_FXSUB

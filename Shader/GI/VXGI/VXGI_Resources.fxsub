@@ -1,0 +1,261 @@
+// =============================================================================
+// Ray-MMD ReForge: VXGI Render Targets and Samplers (GI_ENABLE == 4)
+// =============================================================================
+// Declared from Shader/Core/textures.fxsub. Fixed atlas dimensions mirror
+// ikVXGI v002a so the voxelization and cone-tracing math stays identical.
+
+#if GI_ENABLE == 4
+#ifndef RAY_MMD_VXGI_RESOURCES_FXSUB
+#define RAY_MMD_VXGI_RESOURCES_FXSUB
+
+#include "shader/GI/VXGI/VXGI_Common.fxsub"
+
+#define VXGI_SAMPLE_POINT_BORDER \
+	MinFilter = POINT; MagFilter = POINT; MipFilter = NONE; \
+	AddressU = BORDER; AddressV = BORDER; BorderColor = float4(0, 0, 0, 0);
+
+#define VXGI_SAMPLE_LINEAR_BORDER \
+	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = NONE; \
+	AddressU = BORDER; AddressV = BORDER; BorderColor = float4(0, 0, 0, 0);
+
+// Model voxelization capture target. Its DefaultEffect replaces every visible
+// model with VxgiVoxelize.fx; normal/pattern data goes to the shared RT below.
+texture VxgiVoxelPackRT : OFFSCREENRENDERTARGET <
+	string Description = "VXGI voxelization capture (3 orthographic axes + RSM)";
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 4;
+	string Format = "A8R8G8B8";
+	int MipLevels = 1;
+	bool AntiAlias = false;
+	float4 ClearColor = { 0, 0, 0, 0 };
+	float ClearDepth = 1.0;
+	string DefaultEffect =
+		"self = hide;"
+		"*fog.pmx = hide;"
+		"*controller*.pmx = hide;"
+		"*editor*.pmx = hide;"
+		"Volumetric*.pmx = hide;"
+		"sky*box*.* = hide;"
+		"*sky*.* = hide;"
+		"*dome*.* = hide;"
+		"*.pmd = ./Shader/GI/VXGI/VxgiVoxelize.fx;"
+		"*.pmx = ./Shader/GI/VXGI/VxgiVoxelize.fx;"
+		"*.x = hide;"
+		"* = hide;";
+>;
+sampler VxgiVoxelPackSamp = sampler_state {
+	texture = <VxgiVoxelPackRT>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+shared texture VxgiVoxelPackNormal : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 4;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+	bool AntiAlias = false;
+>;
+sampler VxgiVoxelPackNormalSamp = sampler_state {
+	texture = <VxgiVoxelPackNormal>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+// Unpacked, pattern-reduced payload (three orthographic bands).
+texture VxgiVoxelPack2 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 3;
+	string Format = "A8R8G8B8";
+	int MipLevels = 1;
+>;
+sampler VxgiVoxelPackSamp2 = sampler_state {
+	texture = <VxgiVoxelPack2>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiVoxelPackNormal2 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 3;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiVoxelPackNormalSamp2 = sampler_state {
+	texture = <VxgiVoxelPackNormal2>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiVoxelPackDepth : RENDERDEPTHSTENCILTARGET <
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 3;
+	string Format = "D24S8";
+>;
+
+// Flat 64^3 voxel grid: 4096 x 64.
+texture VxgiVoxelAlbedoMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "A8R8G8B8";
+	int MipLevels = 1;
+>;
+sampler VxgiVoxelAlbedoSamp = sampler_state {
+	texture = <VxgiVoxelAlbedoMap>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiVoxelNormalMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiVoxelNormalSamp = sampler_state {
+	texture = <VxgiVoxelNormalMap>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+sampler VxgiVoxelNormalSampPoint = sampler_state {
+	texture = <VxgiVoxelNormalMap>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiVoxelDepthBuffer : RENDERDEPTHSTENCILTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "D24S8";
+>;
+
+// Per-voxel SH probes: four channels stored as four stacked 64-row bands.
+texture VxgiVoxelSHMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2 * 4;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiVoxelSHSamp = sampler_state {
+	texture = <VxgiVoxelSHMap>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+
+texture VxgiBackupVoxelSHMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2 * 4;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiBackupVoxelSHSamp = sampler_state {
+	texture = <VxgiBackupVoxelSHMap>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+
+// Voxel radiance chain (mip 0 / 1 / 2).
+texture VxgiVoxelMap2 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiVoxelSamp2 = sampler_state {
+	texture = <VxgiVoxelMap2>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+sampler VxgiVoxelSamp2Point = sampler_state {
+	texture = <VxgiVoxelMap2>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiVoxelMap3 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH3;
+	int Height = VXGI_TEX_HEIGHT3;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiVoxelSamp3 = sampler_state {
+	texture = <VxgiVoxelMap3>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+
+texture VxgiVoxelMap4 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH4;
+	int Height = VXGI_TEX_HEIGHT4;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiVoxelSamp4 = sampler_state {
+	texture = <VxgiVoxelMap4>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+
+// Per-voxel, per-direction cone-trace workspace (64 * 14 rows).
+texture VxgiBounceWorkMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2 * VXGI_DIRECTION_NUM;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiBounceWorkSamp = sampler_state {
+	texture = <VxgiBounceWorkMap>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiBounceMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiBounceSamp = sampler_state {
+	texture = <VxgiBounceMap>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiVoxelWorkMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiVoxelWorkSamp = sampler_state {
+	texture = <VxgiVoxelWorkMap>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+// Previous-frame grid transform storage for temporal reprojection.
+#define VXGI_MATRIX_BUFFER_SIZE 5
+texture VxgiMatrixBufferMap : RENDERCOLORTARGET <
+	int2 Dimensions = { VXGI_MATRIX_BUFFER_SIZE, 1 };
+	int MipLevels = 1;
+	string Format = "A32B32G32R32F";
+>;
+texture VxgiMatrixDepthBuffer : RENDERDEPTHSTENCILTARGET <
+	int2 Dimensions = { VXGI_MATRIX_BUFFER_SIZE, 1 };
+	string Format = "D24S8";
+>;
+float4 VxgiMatrixBuffer[VXGI_MATRIX_BUFFER_SIZE] : TEXTUREVALUE <
+	string TextureName = "VxgiMatrixBufferMap";
+>;
+static float4 VxgiLastVoxelPosition = VxgiMatrixBuffer[4];
+
+// Screen-space cone-traced specular GI (bilinear blur ping-pong).
+texture VxgiSpecMap : RENDERCOLORTARGET <
+	float2 ViewportRatio = { 1.0, 1.0 };
+	bool AntiAlias = false;
+	string Format = "A16B16G16R16F";
+	float4 ClearColor = { 0, 0, 0, 0 };
+>;
+texture VxgiSpecMapTemp : RENDERCOLORTARGET <
+	float2 ViewportRatio = { 1.0, 1.0 };
+	bool AntiAlias = false;
+	string Format = "A16B16G16R16F";
+	float4 ClearColor = { 0, 0, 0, 0 };
+>;
+sampler VxgiSpecMapSamp = sampler_state {
+	texture = <VxgiSpecMap>;
+	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = NONE;
+	AddressU = CLAMP; AddressV = CLAMP;
+};
+sampler VxgiSpecMapTempSamp = sampler_state {
+	texture = <VxgiSpecMapTemp>;
+	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = NONE;
+	AddressU = CLAMP; AddressV = CLAMP;
+};
+
+#endif // RAY_MMD_VXGI_RESOURCES_FXSUB
+#endif // GI_ENABLE == 4
