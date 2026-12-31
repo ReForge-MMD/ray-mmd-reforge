@@ -44,39 +44,39 @@ float4 SSGIOutlierRejectPS(
 	float totalW = 0.0f;
 	float3 totalC = 0.0f;
 
-	[unroll]
-	for (int y = -GI_PREFILTER_RADIUS; y <= GI_PREFILTER_RADIUS; ++y)
+	const int kPrefilterSize = GI_PREFILTER_RADIUS * 2 + 1;
+	const int kPrefilterTaps = kPrefilterSize * kPrefilterSize;
+	[loop]
+	for (int tap = 0; tap < kPrefilterTaps; ++tap)
 	{
+		int x = (tap % kPrefilterSize) - GI_PREFILTER_RADIUS;
+		int y = (tap / kPrefilterSize) - GI_PREFILTER_RADIUS;
 		float wy = (y == 0) ? 6.0f : ((abs(y) == 1) ? 4.0f : 1.0f);
-		[unroll]
-		for (int x = -GI_PREFILTER_RADIUS; x <= GI_PREFILTER_RADIUS; ++x)
-		{
-			float wx = (x == 0) ? 6.0f : ((abs(x) == 1) ? 4.0f : 1.0f);
-			float2 tapUv = uvCoord + float2(x, y) * tapStep;
+		float wx = (x == 0) ? 6.0f : ((abs(x) == 1) ? 4.0f : 1.0f);
+		float2 tapUv = uvCoord + float2(x, y) * tapStep;
 
-			float zTap = GetSSGILinearDepth(tapUv);
-			if (!(zTap > 0.0f && zTap < 200.0f))
-				continue;
+		float zTap = GetSSGILinearDepth(tapUv);
+		if (!(zTap > 0.0f && zTap < 200.0f))
+			continue;
 
-			float3 pTap = GetViewPosition(projInfo, tapUv, zTap);
-			float planeDist = abs(dot(nCenter, pTap - pCenter));
-			float planeWeight = BilateralPlaneWeight(planeDist, planeThreshold);
-			float depthWeight = BilateralDepthWeight(zTap, zCenter, depthTolerance);
-			float geomWeight = max(planeWeight, depthWeight * 0.40f);
+		float3 pTap = GetViewPosition(projInfo, tapUv, zTap);
+		float planeDist = abs(dot(nCenter, pTap - pCenter));
+		float planeWeight = BilateralPlaneWeight(planeDist, planeThreshold);
+		float depthWeight = BilateralDepthWeight(zTap, zCenter, depthTolerance);
+		float geomWeight = max(planeWeight, depthWeight * 0.40f);
 
-			float3 nTap = GetSSGINormal(tapUv);
-			float normalWeight = saturate(0.30f + 0.70f * BilateralNormalWeight(nTap, nCenter));
+		float3 nTap = GetSSGINormal(tapUv);
+		float normalWeight = saturate(0.30f + 0.70f * BilateralNormalWeight(nTap, nCenter));
 
-			float3 sampleColor = clamp(tex2Dlod(source, float4(tapUv, 0.0f, 0.0f)).rgb, 0.0f, 100.0f);
-			float sampleLuma = dot(sampleColor, float3(0.299f, 0.587f, 0.114f));
+		float3 sampleColor = clamp(tex2Dlod(source, float4(tapUv, 0.0f, 0.0f)).rgb, 0.0f, 100.0f);
+		float sampleLuma = dot(sampleColor, float3(0.299f, 0.587f, 0.114f));
 
-			// Karis luminance weighting: suppresses extreme fireflies without distorting linear field
-			float lumaWeight = 1.0f / (1.0f + 0.35f * sampleLuma);
-			float weight = (wx * wy) * geomWeight * normalWeight * lumaWeight;
+		// Karis luminance weighting: suppresses extreme fireflies without distorting linear field
+		float lumaWeight = 1.0f / (1.0f + 0.35f * sampleLuma);
+		float weight = (wx * wy) * geomWeight * normalWeight * lumaWeight;
 
-			totalC += sampleColor * weight;
-			totalW += weight;
-		}
+		totalC += sampleColor * weight;
+		totalW += weight;
 	}
 
 	float3 filtered = totalC / max(totalW, 1e-5f);

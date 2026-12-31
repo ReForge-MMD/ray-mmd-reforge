@@ -112,21 +112,19 @@ VxgiPSOut2 VxgiUnpackVoxelPS(VxgiVSOut IN)
 	float4 col = 0.0f;
 	float4 nrm = 0.0f;
 
-	[unroll]
-	for (int x = 0; x < 4; ++x)
+	[loop]
+	for (int tap = 0; tap < 16; ++tap)
 	{
-		[unroll]
-		for (int y = 0; y < 4; ++y)
-		{
-			float2 texCoord = texCoord0 + float2(x, y) * offset;
-			float4 col0 = tex2D(VxgiVoxelPackSamp, texCoord);
-			float4 nrm0 = tex2D(VxgiVoxelPackNormalSamp, texCoord);
-			float packedAttr = floor(col0.a * 255.0f + 0.5f);
-			float isConcrete = fmod(packedAttr, 2.0f);
-			float alpha0 = isConcrete * (nrm0.w == patternNo);
-			col += float4(col0.rgb, 1.0f) * alpha0;
-			nrm += VxgiNormalToSH(nrm0.xyz) * alpha0;
-		}
+		int x = tap % 4;
+		int y = tap / 4;
+		float2 texCoord = texCoord0 + float2(x, y) * offset;
+		float4 col0 = tex2D(VxgiVoxelPackSamp, texCoord);
+		float4 nrm0 = tex2D(VxgiVoxelPackNormalSamp, texCoord);
+		float packedAttr = floor(col0.a * 255.0f + 0.5f);
+		float isConcrete = fmod(packedAttr, 2.0f);
+		float alpha0 = isConcrete * (nrm0.w == patternNo);
+		col += float4(col0.rgb, 1.0f) * alpha0;
+		nrm += VxgiNormalToSH(nrm0.xyz) * alpha0;
 	}
 
 	nrm /= max(col.a, 1.0f);
@@ -181,20 +179,18 @@ float4 VxgiUnpackEmissiveVoxelPS(VxgiVSOut IN) : COLOR
 	int patternNo = (int)((v * VXGI_VOXEL_SIZE_SQRT + u) * 4.0f + mode);
 
 	float maxEmissive = 0.0f;
-	[unroll]
-	for (int x = 0; x < 4; ++x)
+	[loop]
+	for (int tap = 0; tap < 16; ++tap)
 	{
-		[unroll]
-		for (int y = 0; y < 4; ++y)
-		{
-			float2 texCoord = texCoord0 + float2(x, y) * offset;
-			float4 col0 = tex2D(VxgiVoxelPackSamp, texCoord);
-			float4 nrm0 = tex2D(VxgiVoxelPackNormalSamp, texCoord);
-			float packedAttr = floor(col0.a * 255.0f + 0.5f);
-			float emissive = max(packedAttr - 1.0f, 0.0f) / 255.0f;
-			if (nrm0.w == patternNo)
-				maxEmissive = max(maxEmissive, emissive);
-		}
+		int x = tap % 4;
+		int y = tap / 4;
+		float2 texCoord = texCoord0 + float2(x, y) * offset;
+		float4 col0 = tex2D(VxgiVoxelPackSamp, texCoord);
+		float4 nrm0 = tex2D(VxgiVoxelPackNormalSamp, texCoord);
+		float packedAttr = floor(col0.a * 255.0f + 0.5f);
+		float emissive = max(packedAttr - 1.0f, 0.0f) / 255.0f;
+		if (nrm0.w == patternNo)
+			maxEmissive = max(maxEmissive, emissive);
 	}
 
 	return float4(0.0f, 0.0f, 0.0f, saturate(maxEmissive));
@@ -252,43 +248,41 @@ inline float3 VxgiSampleGBufferEmissive(float3 wpos)
 	float3 bestEmission = 0.0f;
 	float bestLum = 0.0f;
 
-	[unroll]
-	for (int gy = -1; gy <= 1; ++gy)
+	[loop]
+	for (int tap = 0; tap < 9; ++tap)
 	{
-		[unroll]
-		for (int gx = -1; gx <= 1; ++gx)
+		int gx = (tap % 3) - 1;
+		int gy = (tap / 3) - 1;
+		float3 samplePos = wpos + (right * float(gx) + up * float(gy)) * (VxgiVoxelWorldSize * 0.32f);
+		float4 clipPos = mul(float4(samplePos, 1.0f), matViewProject);
+		if (clipPos.w <= 1e-4f)
+			continue;
+
+		float2 suv = (clipPos.xy / clipPos.w) * float2(0.5f, -0.5f) + 0.5f;
+		if (suv.x < 0.0f || suv.x > 1.0f || suv.y < 0.0f || suv.y > 1.0f)
+			continue;
+
+		float4 g8 = tex2Dlod(Gbuffer8Map, float4(suv, 0.0f, 0.0f));
+		if (DecodeLightModel(g8) != SHADINGMODELID_EMISSIVE)
+			continue;
+
+		float depth = g8.r;
+		if (!(depth > 1e-4f && depth < 1000.0f))
+			continue;
+
+		float3 viewPos = GetViewPosition(projConst, suv, depth);
+		float3 gWorld = mul(float4(viewPos, 1.0f), matViewInverse).xyz;
+		float3 d = abs(gWorld - wpos);
+		if (d.x >= voxelHalf || d.y >= voxelHalf || d.z >= voxelHalf)
+			continue;
+
+		float4 g7 = tex2Dlod(Gbuffer7Map, float4(suv, 0.0f, 0.0f));
+		float3 emission = DecodeGBufferEmissive(g7, g8);
+		float lum = dot(emission, float3(0.2126f, 0.7152f, 0.0722f));
+		if (lum > bestLum)
 		{
-			float3 samplePos = wpos + (right * float(gx) + up * float(gy)) * (VxgiVoxelWorldSize * 0.32f);
-			float4 clipPos = mul(float4(samplePos, 1.0f), matViewProject);
-			if (clipPos.w <= 1e-4f)
-				continue;
-
-			float2 suv = (clipPos.xy / clipPos.w) * float2(0.5f, -0.5f) + 0.5f;
-			if (suv.x < 0.0f || suv.x > 1.0f || suv.y < 0.0f || suv.y > 1.0f)
-				continue;
-
-			float4 g8 = tex2Dlod(Gbuffer8Map, float4(suv, 0.0f, 0.0f));
-			if (DecodeLightModel(g8) != SHADINGMODELID_EMISSIVE)
-				continue;
-
-			float depth = g8.r;
-			if (!(depth > 1e-4f && depth < 1000.0f))
-				continue;
-
-			float3 viewPos = GetViewPosition(projConst, suv, depth);
-			float3 gWorld = mul(float4(viewPos, 1.0f), matViewInverse).xyz;
-			float3 d = abs(gWorld - wpos);
-			if (d.x >= voxelHalf || d.y >= voxelHalf || d.z >= voxelHalf)
-				continue;
-
-			float4 g7 = tex2Dlod(Gbuffer7Map, float4(suv, 0.0f, 0.0f));
-			float3 emission = DecodeGBufferEmissive(g7, g8);
-			float lum = dot(emission, float3(0.2126f, 0.7152f, 0.0722f));
-			if (lum > bestLum)
-			{
-				bestLum = lum;
-				bestEmission = emission;
-			}
+			bestLum = lum;
+			bestEmission = emission;
 		}
 	}
 
@@ -344,22 +338,22 @@ float4 VxgiInjectLightVoxelPS(VxgiVSOut IN) : COLOR
 	float2 vPPos = (maxPPos - minPPos) * (1.0f / (float)VXGI_RSM_STEP_COUNT);
 	float4 rsmcol = 0.0f;
 
-	for (int sx = 0; sx < VXGI_RSM_STEP_COUNT; ++sx)
+	[loop]
+	for (int tap = 0; tap < VXGI_RSM_STEP_COUNT * VXGI_RSM_STEP_COUNT; ++tap)
 	{
-		for (int sy = 0; sy < VXGI_RSM_STEP_COUNT; ++sy)
-		{
-			float2 texCoord0 = vPPos * float2(sx, sy) + minPPos;
+		int sx = tap % VXGI_RSM_STEP_COUNT;
+		int sy = tap / VXGI_RSM_STEP_COUNT;
+		float2 texCoord0 = vPPos * float2(sx, sy) + minPPos;
 
-			float2 texCoord = texCoord0;
-			texCoord.y = (texCoord.y + 3.0f) * 0.25f;
-			float4 lightND0 = tex2Dlod(VxgiVoxelPackNormalSamp, float4(texCoord, 0.0f, 0.0f));
-			float depth0 = lightND0.w;
-			float3 wpos0 = VxgiReconstructWPosFromLight(texCoord0, depth0);
-			float weight = (distance(wpos, wpos0) < VxgiGridExtent * 2.0f) ? 1.0f : 0.0f;
+		float2 texCoord = texCoord0;
+		texCoord.y = (texCoord.y + 3.0f) * 0.25f;
+		float4 lightND0 = tex2Dlod(VxgiVoxelPackNormalSamp, float4(texCoord, 0.0f, 0.0f));
+		float depth0 = lightND0.w;
+		float3 wpos0 = VxgiReconstructWPosFromLight(texCoord0, depth0);
+		float weight = (distance(wpos, wpos0) < VxgiGridExtent * 2.0f) ? 1.0f : 0.0f;
 
-			float4 col0 = tex2Dlod(VxgiVoxelPackSamp, float4(texCoord, 0.0f, 0.0f));
-			rsmcol += col0 * (weight * col0.a);
-		}
+		float4 col0 = tex2Dlod(VxgiVoxelPackSamp, float4(texCoord, 0.0f, 0.0f));
+		rsmcol += col0 * (weight * col0.a);
 	}
 	rsmcol.rgb /= max(rsmcol.a, 1.0e-4f);
 
@@ -459,7 +453,7 @@ float4 VxgiGatherBouncePS(VxgiVSOut IN) : COLOR
 	float2 k = float2(1.0f / VXGI_TEX_WIDTH2, 1.0f / (VXGI_TEX_HEIGHT2 * VXGI_DIRECTION_NUM));
 
 	float4 col = 0.0f;
-	[unroll]
+	[loop]
 	for (int i = 0; i < VXGI_DIRECTION_NUM; ++i)
 	{
 		float2 uv1 = (uv0 + float2(0.0f, i)) * k;
@@ -521,7 +515,7 @@ float4 VxgiGatherLightProbePS(VxgiVSOut IN) : COLOR
 	float2 k = float2(1.0f / VXGI_TEX_WIDTH2, 1.0f / (VXGI_TEX_HEIGHT2 * VXGI_DIRECTION_NUM));
 
 	float4 coef = 0.0f;
-	[unroll]
+	[loop]
 	for (int i = 0; i < VXGI_DIRECTION_NUM; ++i)
 	{
 		float2 uv1 = (uv0 + float2(0.0f, i)) * k;
@@ -646,14 +640,13 @@ float4 VxgiSpecularBlurPS(
 	float3 pC = GetViewPosition(projInfo, uvCoord, z);
 	float2 stepUV = direction * ViewportOffset2;
 
-	static const float weights[3] = { 0.227027f, 0.194594f, 0.121621f };
 	float3 sum = 0.0f;
 	float wsum = 0.0f;
 
-	[unroll]
+	[loop]
 	for (int i = -2; i <= 2; ++i)
 	{
-		float w = (i == 0) ? weights[0] : ((i == 1 || i == -1) ? weights[1] : weights[2]);
+		float w = (i == 0) ? 0.227027f : ((i == 1 || i == -1) ? 0.194594f : 0.121621f);
 		float2 tap = uvCoord + stepUV * (float)i;
 		float zT = GetSSGILinearDepth(tap);
 		if (!(zT > 1e-4f && zT < 1000.0f))
@@ -790,6 +783,7 @@ float4 VxgiDebugPS(in float2 uvCoord : TEXCOORD0, in float3 viewDir : TEXCOORD1)
 
 	float4 col = 0.0f;
 	const int LOOP_COUNT = 128;
+	[loop]
 	for (int i = 0; i < LOOP_COUNT; ++i)
 	{
 		float3 hitblock = VxgiGetAlignedVoxelPosition(pos);
