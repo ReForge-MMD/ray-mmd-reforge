@@ -18,9 +18,10 @@
 #include "shader/GI/SSGI/SSGITemporal.fxsub"
 #include "shader/GI/VXGI/VXGI_Voxel.fxsub"
 
-// LightingController SSGI+/- drives VXGI intensity with the same range as SSGI.
+// LightingController SSGI+/- drives VXGI intensity. The default sits at the
+// former 0.5 boost and SSGI+ 1.0 reaches the former 1.0 maximum.
 static float mVXGILightingControllerScale =
-	lerp(lerp(1.0f, 15.0f, mSSGIIntensityPlus), 0.0f, mSSGIIntensityMinus);
+	lerp(lerp(mVXGILightingScaleDefault, mVXGILightingScaleMax, mSSGIIntensityPlus), 0.0f, mSSGIIntensityMinus);
 
 // =============================================================================
 // Vertex shaders

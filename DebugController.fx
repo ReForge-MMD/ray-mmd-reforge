@@ -227,7 +227,16 @@ float4 DebugControllerPS(in float2 coord : TEXCOORD0, in float3 viewdir : TEXCOO
 		result += tex2Dlod(SSRayTracingSamp, float4(coord, 0, 0)).rgb * showSSR;
 	#endif
 
-	#if GI_ENABLE
+	#if GI_ENABLE == 4
+		// VXGI SSGI map is pre-albedo indirect irradiance with a much lower
+		// dynamic range than screen-space SSGI; expose and shoulder-compress
+		// it before display so the field is actually readable.
+		float3 giDebug = tex2Dlod(SSGIMapSamp, float4(coord, 0, 0)).rgb;
+		float giDebugGain = lerp(8.0f, 24.0f, showSSGIIntensity);
+		giDebug = giDebug * giDebugGain;
+		giDebug = giDebug / (1.0f + giDebug);
+		result += linear2srgb(saturate(giDebug)) * showSSGI;
+	#elif GI_ENABLE
 		float3 giDebug = tex2Dlod(SSGIMapSamp, float4(coord, 0, 0)).rgb;
 		giDebug *= lerp(1.2, 5.0, showSSGIIntensity);
 		result += giDebug * showSSGI;
