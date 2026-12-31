@@ -31,6 +31,13 @@
 #	define SSGI_RADIUS 16
 #endif
 
+// Shared depth bound for the GI pipeline: generation, spatial filtering,
+// temporal reprojection and final resolve must agree so distant receivers are
+// not discarded after the radiance map was already built.
+#ifndef SSGI_MAX_DEPTH
+#	define SSGI_MAX_DEPTH 1000.0f
+#endif
+
 // Compatibility alias for legacy passes
 #define SSGI_ANGLES SSGI_RAY_COUNT
 

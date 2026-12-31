@@ -30,7 +30,7 @@ float4 SSGIOutlierRejectPS(
 	uniform sampler source) : COLOR
 {
 	float zCenter = GetSSGILinearDepth(uvCoord);
-	if (!(zCenter > 0.0f && zCenter < 200.0f))
+	if (!(zCenter > 0.0f && zCenter < SSGI_MAX_DEPTH))
 		return float4(0.0f, 0.0f, 0.0f, 0.0f);
 
 	float4 projInfo = GetProjConstant();
@@ -56,7 +56,7 @@ float4 SSGIOutlierRejectPS(
 		float2 tapUv = uvCoord + float2(x, y) * tapStep;
 
 		float zTap = GetSSGILinearDepth(tapUv);
-		if (!(zTap > 0.0f && zTap < 200.0f))
+		if (!(zTap > 0.0f && zTap < SSGI_MAX_DEPTH))
 			continue;
 
 		float3 pTap = GetViewPosition(projInfo, tapUv, zTap);
@@ -96,7 +96,7 @@ float4 SSGIBlurPS(
 	uniform float stepScale) : COLOR
 {
 	float zCenter = GetSSGILinearDepth(uvCoord);
-	if (!(zCenter > 0.0f && zCenter < 200.0f))
+	if (!(zCenter > 0.0f && zCenter < SSGI_MAX_DEPTH))
 		return float4(0.0f, 0.0f, 0.0f, 0.0f);
 
 	float4 projInfo = GetProjConstant();
@@ -127,7 +127,7 @@ float4 SSGIBlurPS(
 		float zA = GetSSGILinearDepth(uvA);
 		float zB = GetSSGILinearDepth(uvB);
 
-		if (zA > 0.0f && zA < 200.0f)
+		if (zA > 0.0f && zA < SSGI_MAX_DEPTH)
 		{
 			float3 pA = GetViewPosition(projInfo, uvA, zA);
 			float planeDistA = abs(dot(nCenter, pA - pCenter));
@@ -143,7 +143,7 @@ float4 SSGIBlurPS(
 			totalW += wA;
 		}
 
-		if (zB > 0.0f && zB < 200.0f)
+		if (zB > 0.0f && zB < SSGI_MAX_DEPTH)
 		{
 			float3 pB = GetViewPosition(projInfo, uvB, zB);
 			float planeDistB = abs(dot(nCenter, pB - pCenter));

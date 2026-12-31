@@ -103,10 +103,36 @@
         { "source": "ray.fx", "entry": "VxgiSpecularPS" },
         { "source": "ray.fx", "entry": "VxgiSpecularBlurPS" },
         { "source": "ray.fx", "entry": "VxgiDebugPS" },
+        { "source": "ray.fx", "entry": "VxgiInjectLightVoxelFarPS" },
+        { "source": "ray.fx", "entry": "VxgiGenerateLightProbeFarPS" },
+        { "source": "ray.fx", "entry": "VxgiGatherLightProbeFarPS" },
+        { "source": "ray.fx", "entry": "VxgiRuntimeDebugPS" },
         { "source": "Shader/GI/VXGI/VxgiVoxelize.fx", "entry": "VxgiDrawObject_VS", "profile": "vs_3_0" },
         { "source": "Shader/GI/VXGI/VxgiVoxelize.fx", "entry": "VxgiDrawObject_PS" },
         { "source": "Shader/GI/VXGI/VxgiVoxelize.fx", "entry": "VxgiDrawRSM_VS", "profile": "vs_3_0" },
-        { "source": "Shader/GI/VXGI/VxgiVoxelize.fx", "entry": "VxgiDrawRSM_PS" }
+        { "source": "Shader/GI/VXGI/VxgiVoxelize.fx", "entry": "VxgiDrawRSM_PS" },
+        { "source": "Shader/GI/VXGI/VxgiVoxelizeFar.fx", "entry": "VxgiDrawObject_VS", "profile": "vs_3_0" },
+        { "source": "Shader/GI/VXGI/VxgiVoxelizeFar.fx", "entry": "VxgiDrawObject_PS" },
+        { "source": "Shader/GI/VXGI/VxgiVoxelizeFar.fx", "entry": "VxgiDrawRSM_VS", "profile": "vs_3_0" },
+        { "source": "Shader/GI/VXGI/VxgiVoxelizeFar.fx", "entry": "VxgiDrawRSM_PS" }
+      ]
+    },
+    {
+      "name": "vxgi_no_far",
+      "set": { "GI_ENABLE": "4", "VXGI_FAR_ENABLE": "0" },
+      "entries": [
+        { "source": "ray.fx", "entry": "SSGIPassPS" },
+        { "source": "ray.fx", "entry": "VxgiSpecularPS" },
+        { "source": "ray.fx", "entry": "VxgiDebugPS" },
+        { "source": "ray.fx", "entry": "VxgiRuntimeDebugPS" }
+      ]
+    },
+    {
+      "name": "debug_controller_vxgi",
+      "set": { "GI_ENABLE": "4" },
+      "entries": [
+        { "source": "DebugController.fx", "entry": "DebugControllerVS", "profile": "vs_3_0" },
+        { "source": "DebugController.fx", "entry": "DebugControllerPS" }
       ]
     },
     {

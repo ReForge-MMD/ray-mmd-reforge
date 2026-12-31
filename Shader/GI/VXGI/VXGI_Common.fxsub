@@ -14,6 +14,12 @@
 #ifndef VXGI_VOXEL_WORLD_SIZE
 #	define VXGI_VOXEL_WORLD_SIZE 4.0f
 #endif
+#ifndef VXGI_FAR_ENABLE
+#	define VXGI_FAR_ENABLE 1
+#endif
+#ifndef VXGI_FAR_VOXEL_WORLD_SIZE
+#	define VXGI_FAR_VOXEL_WORLD_SIZE 16.0f
+#endif
 #ifndef VXGI_GRID_CENTER_OFFSET
 #	define VXGI_GRID_CENTER_OFFSET float3(0.0f, 0.0f, 0.0f)
 #endif
@@ -75,6 +81,15 @@
 #	define VXGI_TEMPORAL_ENABLED VXGI_TEMPORAL_REPROJECTION
 #endif
 
+// Far cascade: same 64^3 atlas layout with a coarser voxel size so the range
+// grows without changing the near-field voxel size or adding dynamic cascades.
+#if VXGI_FAR_ENABLE
+#	define VXGI_FAR_CONE_L0_TAPS 1
+#	define VXGI_FAR_CONE_L2_TAPS 1
+#	define VXGI_FAR_CONE_L3_TAPS 3
+#	define VXGI_FAR_BLEND_VOXELS 8.0f
+#endif
+
 // -----------------------------------------------------------------------------
 // Grid placement
 // -----------------------------------------------------------------------------
@@ -93,6 +108,17 @@ static float3 VxgiGridCenterPosition =
 	floor((VxgiOwnerPosition + VXGI_GRID_CENTER_OFFSET) * VxgiInvVoxelWorldSize) * VxgiVoxelWorldSize;
 static float3 VxgiGridOffset =
 	floor(VxgiGridCenterPosition * VxgiInvVoxelWorldSize + VXGI_VOXEL_SIZE) % VXGI_VOXEL_SIZE;
+
+#if VXGI_FAR_ENABLE
+static float  VxgiFarVoxelWorldSize    = VXGI_FAR_VOXEL_WORLD_SIZE;
+static float  VxgiFarInvVoxelWorldSize = 1.0f / VXGI_FAR_VOXEL_WORLD_SIZE;
+static float  VxgiFarGridExtent        = (float)VXGI_VOXEL_SIZE * VXGI_FAR_VOXEL_WORLD_SIZE;
+static float  VxgiFarInvGridExtent     = 1.0f / VxgiFarGridExtent;
+static float3 VxgiFarGridCenterPosition =
+	floor((VxgiOwnerPosition + VXGI_GRID_CENTER_OFFSET) * VxgiFarInvVoxelWorldSize) * VxgiFarVoxelWorldSize;
+static float3 VxgiFarGridOffset =
+	floor(VxgiFarGridCenterPosition * VxgiFarInvVoxelWorldSize + VXGI_VOXEL_SIZE) % VXGI_VOXEL_SIZE;
+#endif
 
 // -----------------------------------------------------------------------------
 // RSM (reflective shadow map) light-space camera, centered on the voxel grid
@@ -156,5 +182,76 @@ inline float3 VxgiReconstructWPosFromLight(float2 texCoord, float depth)
 	float2 uv = texCoord * float2(1.0f, -1.0f) - (float2(1.0f, -1.0f) * 0.5f);
 	return mul(float4(uv * VXGI_RSM_SHADOW_SIZE, depth, 1.0f), VxgiLightInvV).xyz;
 }
+
+#if VXGI_FAR_ENABLE
+#define VXGI_FAR_RSM_SHADOW_SIZE      (VxgiFarGridExtent * 1.42f)
+#define VXGI_FAR_RSM_CAMERA_DISTANCE  (VxgiFarGridExtent * 1.5f)
+#define VXGI_FAR_RSM_ZNEAR            1.0f
+#define VXGI_FAR_RSM_ZFAR             (VXGI_FAR_RSM_CAMERA_DISTANCE * 2.0f)
+
+inline float4x4 VxgiFarGetLightInverseViewMatrix(float3 dir, float3 up, float3 target)
+{
+	float3x3 m;
+	m[2].xyz = dir;
+	m[0].xyz = normalize(cross(up, dir));
+	m[1].xyz = normalize(cross(dir, m[0].xyz));
+
+	float3 pos = target - dir * VXGI_FAR_RSM_CAMERA_DISTANCE;
+	return float4x4(
+		m[0], 0.0f,
+		m[1], 0.0f,
+		m[2], 0.0f,
+		pos, 1.0f);
+}
+
+inline float4x4 VxgiFarGetLightProjMatrix()
+{
+	const float sz = 1.0f / (VXGI_FAR_RSM_ZFAR - VXGI_FAR_RSM_ZNEAR);
+	const float sw = VXGI_FAR_RSM_ZNEAR / (VXGI_FAR_RSM_ZNEAR - VXGI_FAR_RSM_ZFAR);
+	const float sx = 2.0f / VXGI_FAR_RSM_SHADOW_SIZE;
+
+	return float4x4(
+		sx, 0.0f, 0.0f, 0.0f,
+		0.0f, sx, 0.0f, 0.0f,
+		0.0f, 0.0f, sz, 0.0f,
+		0.0f, 0.0f, sw, 1.0f);
+}
+
+static float4x4 VxgiFarLightInvV = VxgiFarGetLightInverseViewMatrix(SunDirection, float3(0.0f, 0.0f, 1.0f), VxgiFarGridCenterPosition);
+static float4x4 VxgiFarLightV    = VxgiCalcViewMatrixFromInverseViewMatrix(VxgiFarLightInvV);
+static float4x4 VxgiFarLightP    = VxgiFarGetLightProjMatrix();
+static float4x4 VxgiFarLightVP   = mul(VxgiFarLightV, VxgiFarLightP);
+
+static float3x3 VxgiFarLightBillboard = {
+	normalize(VxgiFarLightInvV[0].xyz),
+	normalize(VxgiFarLightInvV[1].xyz),
+	normalize(VxgiFarLightInvV[2].xyz),
+};
+
+inline float3 VxgiFarReconstructWPosFromLight(float2 texCoord, float depth)
+{
+	float2 uv = texCoord * float2(1.0f, -1.0f) - (float2(1.0f, -1.0f) * 0.5f);
+	return mul(float4(uv * VXGI_FAR_RSM_SHADOW_SIZE, depth, 1.0f), VxgiFarLightInvV).xyz;
+}
+#endif
+
+// Per-model voxelizer aliases: the far effect is compiled with VXGI_FAR_CASCADE.
+#ifdef VXGI_FAR_CASCADE
+#define VXGI_CASCADE_GRID_CENTER        VxgiFarGridCenterPosition
+#define VXGI_CASCADE_GRID_EXTENT        VxgiFarGridExtent
+#define VXGI_CASCADE_VOXEL_WORLD_SIZE   VxgiFarVoxelWorldSize
+#define VXGI_CASCADE_INV_VOXEL_WORLD_SIZE VxgiFarInvVoxelWorldSize
+#define VXGI_CASCADE_GRID_OFFSET        VxgiFarGridOffset
+#define VXGI_CASCADE_LIGHT_V            VxgiFarLightV
+#define VXGI_CASCADE_LIGHT_P            VxgiFarLightP
+#else
+#define VXGI_CASCADE_GRID_CENTER        VxgiGridCenterPosition
+#define VXGI_CASCADE_GRID_EXTENT        VxgiGridExtent
+#define VXGI_CASCADE_VOXEL_WORLD_SIZE   VxgiVoxelWorldSize
+#define VXGI_CASCADE_INV_VOXEL_WORLD_SIZE VxgiInvVoxelWorldSize
+#define VXGI_CASCADE_GRID_OFFSET        VxgiGridOffset
+#define VXGI_CASCADE_LIGHT_V            VxgiLightV
+#define VXGI_CASCADE_LIGHT_P            VxgiLightP
+#endif
 
 #endif // RAY_MMD_VXGI_COMMON_FXSUB

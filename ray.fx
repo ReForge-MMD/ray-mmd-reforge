@@ -227,6 +227,23 @@ static float mDbgSSGIIntensity = max(mDbgSSGIIntensity1, mDbgSSGIIntensity2);
 static float mDbgSSGIConeAngle = max(mDbgSSGIConeAngle1, mDbgSSGIConeAngle2);
 static float mDbgSSGIBias      = max(mDbgSSGIBias1,      mDbgSSGIBias2);
 
+// VXGI runtime debug views (DebugController.pmx morphs)
+float mDbgVXGIVoxels1      : CONTROLOBJECT<string name="DebugController.pmx"; string item = "VXGIVoxels";>;
+float mDbgVXGIFarVoxels1   : CONTROLOBJECT<string name="DebugController.pmx"; string item = "VXGIFarVoxels";>;
+float mDbgVXGICascades1    : CONTROLOBJECT<string name="DebugController.pmx"; string item = "VXGICascades";>;
+float mDbgVXGIIrradiance1  : CONTROLOBJECT<string name="DebugController.pmx"; string item = "VXGIIrradiance";>;
+float mDbgVXGISpecular1    : CONTROLOBJECT<string name="DebugController.pmx"; string item = "VXGISpecular";>;
+float mDbgVXGIVoxels2      : CONTROLOBJECT<string name="DebugController"; string item = "VXGIVoxels";>;
+float mDbgVXGIFarVoxels2   : CONTROLOBJECT<string name="DebugController"; string item = "VXGIFarVoxels";>;
+float mDbgVXGICascades2    : CONTROLOBJECT<string name="DebugController"; string item = "VXGICascades";>;
+float mDbgVXGIIrradiance2  : CONTROLOBJECT<string name="DebugController"; string item = "VXGIIrradiance";>;
+float mDbgVXGISpecular2    : CONTROLOBJECT<string name="DebugController"; string item = "VXGISpecular";>;
+static float mVXGIDebugVoxels      = max(mDbgVXGIVoxels1, mDbgVXGIVoxels2);
+static float mVXGIDebugFarVoxels   = max(mDbgVXGIFarVoxels1, mDbgVXGIFarVoxels2);
+static float mVXGIDebugCascades    = max(mDbgVXGICascades1, mDbgVXGICascades2);
+static float mVXGIDebugIrradiance  = max(mDbgVXGIIrradiance1, mDbgVXGIIrradiance2);
+static float mVXGIDebugSpecular    = max(mDbgVXGISpecular1, mDbgVXGISpecular2);
+
 // ColorGradingController.pmx (Dedicated Studio Color Grading Controller)
 #define COLOR_GRADING_CONTROLLER_AVAILABLE 1
 
@@ -756,6 +773,30 @@ technique DeferredLighting<
 	"RenderColorTarget0=VxgiBackupVoxelSHMap; Pass=VxgiCopySH;"
 	"RenderDepthStencilTarget=VxgiMatrixDepthBuffer;"
 	"RenderColorTarget0=VxgiMatrixBufferMap; Pass=VxgiCopyMatrix;"
+#if VXGI_FAR_ENABLE
+	// Coarse outer cascade: same pipeline, far atlases, no temporal history.
+	"RenderDepthStencilTarget=VxgiFarVoxelPackDepth;"
+	"RenderColorTarget1=VxgiFarVoxelPackNormal2;"
+	"RenderColorTarget0=VxgiFarVoxelPack2;"
+	"Pass=VxgiUnpackVoxelsFar;"
+	"RenderDepthStencilTarget=VxgiFarVoxelDepthBuffer;"
+	"RenderColorTarget1=VxgiFarVoxelNormalMap;"
+	"RenderColorTarget0=VxgiFarVoxelAlbedoMap;"
+	"Pass=VxgiConstructVoxelsFar;"
+	"RenderColorTarget1=;"
+	"RenderDepthStencilTarget=VxgiFarVoxelPackDepth;"
+	"RenderColorTarget0=VxgiFarVoxelPack2;"
+	"Pass=VxgiUnpackEmissiveFar;"
+	"RenderDepthStencilTarget=VxgiFarVoxelDepthBuffer;"
+	"RenderColorTarget0=VxgiVoxelWorkMap;"
+	"Pass=VxgiConstructEmissiveFar;"
+	"RenderDepthStencilTarget=;"
+	"RenderColorTarget0=VxgiFarVoxelMap2; Clear=Color; Pass=VxgiInjectLightFar;"
+	"RenderColorTarget0=VxgiFarVoxelMap3; Pass=VxgiDownscale2Far;"
+	"RenderColorTarget0=VxgiFarVoxelMap4; Pass=VxgiDownscale3Far;"
+	"RenderColorTarget0=VxgiBounceWorkMap; Clear=Color; Pass=VxgiGenerateProbeFar;"
+	"RenderColorTarget0=VxgiFarVoxelSHMap; Pass=VxgiGatherProbeFar;"
+#endif
 	"RenderColorTarget0=; RenderDepthStencilTarget=;"
 #endif
 	// Reject trace outliers first; blur and resolve reconstruct a low-frequency GI field.
@@ -771,6 +812,9 @@ technique DeferredLighting<
 	"RenderColorTarget=VxgiSpecMap; Pass=VxgiSpecularBlurY;"
 #endif
 	"RenderColorTarget=ShadingMap;  Pass=SSGIFinalCombine;"
+#if GI_ENABLE == 4
+	"RenderColorTarget=VxgiDebugMap; Clear=Color; Pass=VxgiRuntimeDebug;"
+#endif
 #endif
 
 #if SSR_QUALITY
@@ -1250,25 +1294,25 @@ technique DeferredLighting<
 		AlphaBlendEnable = false; AlphaTestEnable = false;
 		ZEnable = false; ZWriteEnable = false;
 		VertexShader = compile vs_3_0 VxgiUnpackVoxelVS();
-		PixelShader  = compile ps_3_0 VxgiUnpackVoxelPS();
+		PixelShader  = compile ps_3_0 VxgiUnpackVoxelPS(VxgiVoxelPackSamp, VxgiVoxelPackNormalSamp);
 	}
 	pass VxgiConstructVoxels<string Script= "Draw=Buffer;";>{
 		AlphaBlendEnable = false; AlphaTestEnable = false;
 		ZEnable = false; ZWriteEnable = false;
 		VertexShader = compile vs_3_0 VxgiVoxelVS();
-		PixelShader  = compile ps_3_0 VxgiConstructVoxelPS();
+		PixelShader  = compile ps_3_0 VxgiConstructVoxelPS(VxgiVoxelPackSamp2, VxgiVoxelPackNormalSamp2, 0);
 	}
 	pass VxgiUnpackEmissive<string Script= "Draw=Buffer;";>{
 		AlphaBlendEnable = false; AlphaTestEnable = false;
 		ZEnable = false; ZWriteEnable = false;
 		VertexShader = compile vs_3_0 VxgiUnpackVoxelVS();
-		PixelShader  = compile ps_3_0 VxgiUnpackEmissiveVoxelPS();
+		PixelShader  = compile ps_3_0 VxgiUnpackEmissiveVoxelPS(VxgiVoxelPackSamp, VxgiVoxelPackNormalSamp);
 	}
 	pass VxgiConstructEmissive<string Script= "Draw=Buffer;";>{
 		AlphaBlendEnable = false; AlphaTestEnable = false;
 		ZEnable = false; ZWriteEnable = false;
 		VertexShader = compile vs_3_0 VxgiVoxelVS();
-		PixelShader  = compile ps_3_0 VxgiConstructEmissiveVoxelPS();
+		PixelShader  = compile ps_3_0 VxgiConstructEmissiveVoxelPS(VxgiVoxelPackSamp2, VxgiVoxelAlbedoSamp, 0);
 	}
 	pass VxgiInjectLight<string Script= "Draw=Buffer;";>{
 		AlphaBlendEnable = false; AlphaTestEnable = false;
@@ -1335,6 +1379,68 @@ technique DeferredLighting<
 		ZEnable = false; ZWriteEnable = false;
 		VertexShader = compile vs_3_0 VxgiCopyMatrixVS();
 		PixelShader  = compile ps_3_0 VxgiCopyMatrixPS();
+	}
+#if VXGI_FAR_ENABLE
+	pass VxgiUnpackVoxelsFar<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 VxgiUnpackVoxelVS();
+		PixelShader  = compile ps_3_0 VxgiUnpackVoxelPS(VxgiFarVoxelPackSamp, VxgiFarVoxelPackNormalSamp);
+	}
+	pass VxgiConstructVoxelsFar<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 VxgiVoxelVS();
+		PixelShader  = compile ps_3_0 VxgiConstructVoxelPS(VxgiFarVoxelPackSamp2, VxgiFarVoxelPackNormalSamp2, 1);
+	}
+	pass VxgiUnpackEmissiveFar<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 VxgiUnpackVoxelVS();
+		PixelShader  = compile ps_3_0 VxgiUnpackEmissiveVoxelPS(VxgiFarVoxelPackSamp, VxgiFarVoxelPackNormalSamp);
+	}
+	pass VxgiConstructEmissiveFar<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 VxgiVoxelVS();
+		PixelShader  = compile ps_3_0 VxgiConstructEmissiveVoxelPS(VxgiFarVoxelPackSamp2, VxgiFarVoxelAlbedoSamp, 1);
+	}
+	pass VxgiInjectLightFar<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 VxgiVoxelVS();
+		PixelShader  = compile ps_3_0 VxgiInjectLightVoxelFarPS();
+	}
+	pass VxgiDownscale2Far<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 VxgiDownscaleVS();
+		PixelShader  = compile ps_3_0 VxgiDownscalePS(VxgiFarVoxelSamp2Point);
+	}
+	pass VxgiDownscale3Far<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 VxgiDownscale2VS();
+		PixelShader  = compile ps_3_0 VxgiDownscalePS(VxgiFarVoxelSamp3);
+	}
+	pass VxgiGenerateProbeFar<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 VxgiGenerateBounceVS();
+		PixelShader  = compile ps_3_0 VxgiGenerateLightProbeFarPS();
+	}
+	pass VxgiGatherProbeFar<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 VxgiVoxelSHVS();
+		PixelShader  = compile ps_3_0 VxgiGatherLightProbeFarPS();
+	}
+#endif
+	pass VxgiRuntimeDebug<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadVS();
+		PixelShader  = compile ps_3_0 VxgiRuntimeDebugPS();
 	}
 #if VXGI_SPECULAR_ENABLE
 	pass VxgiTraceSpecular<string Script= "Draw=Buffer;";>{

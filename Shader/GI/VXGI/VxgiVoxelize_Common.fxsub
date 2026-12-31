@@ -31,10 +31,14 @@ sampler MMDSamp0 : register(s0);
 sampler MMDSamp1 : register(s1);
 sampler MMDSamp2 : register(s2);
 
+#if defined(VXGI_FAR_CASCADE)
+shared texture VxgiFarVoxelPackNormal : RENDERCOLORTARGET;
+#else
 shared texture VxgiVoxelPackNormal : RENDERCOLORTARGET;
+#endif
 
-static float4x4 matLightWV = mul(matWorld, VxgiLightV);
-static float4x4 matLightWVP = mul(matLightWV, VxgiLightP);
+static float4x4 matLightWV = mul(matWorld, VXGI_CASCADE_LIGHT_V);
+static float4x4 matLightWVP = mul(matLightWV, VXGI_CASCADE_LIGHT_P);
 
 float4x4 VxgiCreateViewMatrix(float3 forward)
 {
@@ -47,7 +51,7 @@ float4x4 VxgiCreateViewMatrix(float3 forward)
 	m[1].xyz = normalize(cross(forward, right));
 
 	float3x3 matRot = transpose(m);
-	float3 pos = VxgiGridCenterPosition - forward * VxgiGridExtent * 0.5f;
+	float3 pos = VXGI_CASCADE_GRID_CENTER - forward * VXGI_CASCADE_GRID_EXTENT * 0.5f;
 
 	return float4x4(
 		matRot[0], 0.0f,
@@ -57,9 +61,9 @@ float4x4 VxgiCreateViewMatrix(float3 forward)
 }
 
 static float4x4 matVxgiProj = {
-	1.0f / (VxgiGridExtent * 0.5f), 0.0f, 0.0f, 0.0f,
-	0.0f, 1.0f / (VxgiGridExtent * 0.5f), 0.0f, 0.0f,
-	0.0f, 0.0f, 1.0f / VxgiGridExtent, 0.0f,
+	1.0f / (VXGI_CASCADE_GRID_EXTENT * 0.5f), 0.0f, 0.0f, 0.0f,
+	0.0f, 1.0f / (VXGI_CASCADE_GRID_EXTENT * 0.5f), 0.0f, 0.0f,
+	0.0f, 0.0f, 1.0f / VXGI_CASCADE_GRID_EXTENT, 0.0f,
 	0.0f, 0.0f, 0.0f, 1.0f
 };
 
@@ -98,29 +102,29 @@ VxgiVoxelVSOutput VxgiDrawObject_VS(
 	VxgiVoxelVSOutput Out = (VxgiVoxelVSOutput)0;
 
 	float3 n = normalize(mul(Normal, (float3x3)matWorld));
-	float3 gpos = mul(Pos, matWorld).xyz - VxgiGridCenterPosition;
+	float3 gpos = mul(Pos, matWorld).xyz - VXGI_CASCADE_GRID_CENTER;
 
 	float3 coef = 0.0f;
 	if (mode == 0)
 	{
 		Out.Pos = mul(Pos, matWVPxy);
-		coef = float3(gpos.z, n.z, VxgiGridOffset.z);
+		coef = float3(gpos.z, n.z, VXGI_CASCADE_GRID_OFFSET.z);
 	}
 	else if (mode == 1)
 	{
 		Out.Pos = mul(Pos, matWVPyz);
-		coef = float3(gpos.x, n.x, VxgiGridOffset.x);
+		coef = float3(gpos.x, n.x, VXGI_CASCADE_GRID_OFFSET.x);
 	}
 	else
 	{
 		Out.Pos = mul(Pos, matWVPxz);
-		coef = float3(gpos.y, n.y, VxgiGridOffset.y);
+		coef = float3(gpos.y, n.y, VXGI_CASCADE_GRID_OFFSET.y);
 	}
 
 	// Pack three orthographic projections into the top three quarters of the target.
 	Out.Pos.y = (Out.Pos.y + (3.0f - mode * 2.0f) * Out.Pos.w) * (1.0f / 4.0f);
 
-	Out.GridPos.x = coef.x * VxgiInvVoxelWorldSize + (VXGI_VOXEL_SIZE * 0.5f) + coef.z;
+	Out.GridPos.x = coef.x * VXGI_CASCADE_INV_VOXEL_WORLD_SIZE + (VXGI_VOXEL_SIZE * 0.5f) + coef.z;
 	Out.GridPos.w = 0.0f;
 
 	Out.PPos = Out.Pos;
@@ -240,18 +244,29 @@ VxgiRsmPSOutput VxgiDrawRSM_PS(VxgiVoxelVSOutput IN, uniform bool useTexture)
 	return Out;
 }
 
+#if defined(VXGI_FAR_CASCADE)
+#define VXGI_VOXELIZE_SCRIPT \
+	"RenderColorTarget0=; RenderColorTarget1=VxgiFarVoxelPackNormal;" \
+	"Pass=DrawObject;" \
+	"Pass=DrawObjectYZ;" \
+	"Pass=DrawObjectXZ;" \
+	"Pass=DrawRSM;" \
+	"RenderColorTarget1=;"
+#else
+#define VXGI_VOXELIZE_SCRIPT \
+	"RenderColorTarget0=; RenderColorTarget1=VxgiVoxelPackNormal;" \
+	"Pass=DrawObject;" \
+	"Pass=DrawObjectYZ;" \
+	"Pass=DrawObjectXZ;" \
+	"Pass=DrawRSM;" \
+	"RenderColorTarget1=;"
+#endif
+
 #define VXGI_VOXEL_RENDER_MODE AlphaTestEnable = FALSE; AlphaBlendEnable = FALSE; CullMode = NONE;
 
 #define VXGI_OBJECT_TEC(name, mmdpass, tex) \
 	technique name < string MMDPass = mmdpass; \
-		string Script = \
-			"RenderColorTarget0=; RenderColorTarget1=VxgiVoxelPackNormal;" \
-			"Pass=DrawObject;" \
-			"Pass=DrawObjectYZ;" \
-			"Pass=DrawObjectXZ;" \
-			"Pass=DrawRSM;" \
-			"RenderColorTarget1=;" \
-		; \
+		string Script = VXGI_VOXELIZE_SCRIPT; \
 	> { \
 		pass DrawObject { \
 			VXGI_VOXEL_RENDER_MODE \

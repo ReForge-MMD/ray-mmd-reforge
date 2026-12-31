@@ -49,6 +49,12 @@ float showSSGIIntensity : CONTROLOBJECT<string name="(self)"; string item = "SSG
 float showSSGIConeAngle : CONTROLOBJECT<string name="(self)"; string item = "SSGIConeAngle";>;
 float showSSGIBias : CONTROLOBJECT<string name="(self)"; string item = "SSGIBias";>;
 
+float showVXGIVoxels : CONTROLOBJECT<string name="(self)"; string item = "VXGIVoxels";>;
+float showVXGIFarVoxels : CONTROLOBJECT<string name="(self)"; string item = "VXGIFarVoxels";>;
+float showVXGICascades : CONTROLOBJECT<string name="(self)"; string item = "VXGICascades";>;
+float showVXGIIrradiance : CONTROLOBJECT<string name="(self)"; string item = "VXGIIrradiance";>;
+float showVXGISpecular : CONTROLOBJECT<string name="(self)"; string item = "VXGISpecular";>;
+
 texture2D ScnMap : RENDERCOLORTARGET<
 	float2 ViewPortRatio = {1.0,1.0};
 	bool AntiAlias = false;
@@ -83,6 +89,15 @@ shared texture SSGIMap : RENDERCOLORTARGET;
 sampler SSGIMapSamp = sampler_state {
 	texture = <SSGIMap>;
 	MinFilter = NONE; MagFilter = NONE; MipFilter = NONE;
+	AddressU = CLAMP; AddressV = CLAMP;
+};
+#endif
+
+#if GI_ENABLE == 4
+shared texture VxgiDebugMap : RENDERCOLORTARGET;
+sampler VxgiDebugMapSamp = sampler_state {
+	texture = <VxgiDebugMap>;
+	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = NONE;
 	AddressU = CLAMP; AddressV = CLAMP;
 };
 #endif
@@ -156,6 +171,9 @@ float4 DebugControllerPS(in float2 coord : TEXCOORD0, in float3 viewdir : TEXCOO
 	float showTotal = showAlbedo + showNormal + showSpecular + showSmoothness + showVisibility + showCustomID + showCustomDataB + showCustomDataA;
 	showTotal += showAlpha + showAlbedoAlpha + showSpecularAlpha + showNormalAlpha + showSmoothnessAlpha + showVisibilityAlpha + showCustomIDAlpha + showCustomDataAlphaB + showCustomDataAlphaA;
 	showTotal += showDepth + showDepthAlpha + showSSAO + showSSDO + showSSR + showOutline + showSSGI + showContactShadow + showSSGS + showShadowMap + showPSSM + showCascades;
+#if GI_ENABLE == 4
+	showTotal += showVXGIVoxels + showVXGIFarVoxels + showVXGICascades + showVXGIIrradiance + showVXGISpecular;
+#endif
 
 	float3 result = srgb2linear_fast(tex2Dlod(ScnSamp, float4(coord, 0, 0)).rgb) * !any(showTotal);
 	result += material.albedo * showAlbedo;
@@ -187,6 +205,10 @@ float4 DebugControllerPS(in float2 coord : TEXCOORD0, in float3 viewdir : TEXCOO
 			float4 edge = tex2Dlod(OutlineMapSamp, float4(coord, 0, 0));
 		#endif
 		result += lerp(float3(1, 1, 1), edge.rgb, edge.a)  * showOutline;
+	#endif
+
+	#if GI_ENABLE == 4
+		result += tex2Dlod(VxgiDebugMapSamp, float4(coord, 0, 0)).rgb;
 	#endif
 
 	result = linear2srgb(result);

@@ -233,6 +233,172 @@ float4 VxgiMatrixBuffer[VXGI_MATRIX_BUFFER_SIZE] : TEXTUREVALUE <
 >;
 static float4 VxgiLastVoxelPosition = VxgiMatrixBuffer[4];
 
+#if VXGI_FAR_ENABLE
+// Coarse outer cascade: identical 64^3 atlas layout, rendered against the
+// larger far grid transform by VxgiVoxelizeFar.fx.
+texture VxgiFarVoxelPackRT : OFFSCREENRENDERTARGET <
+	string Description = "VXGI far cascade voxelization capture (3 axes + RSM)";
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 4;
+	string Format = "A8R8G8B8";
+	int MipLevels = 1;
+	bool AntiAlias = false;
+	float4 ClearColor = { 0, 0, 0, 0 };
+	float ClearDepth = 1.0;
+	string DefaultEffect =
+		"self = hide;"
+		"*fog.pmx = hide;"
+		"*controller*.pmx = hide;"
+		"*editor*.pmx = hide;"
+		"Volumetric*.pmx = hide;"
+		"sky*box*.* = hide;"
+		"*sky*.* = hide;"
+		"*dome*.* = hide;"
+		"*.pmd = ./Shader/GI/VXGI/VxgiVoxelizeFar.fx;"
+		"*.pmx = ./Shader/GI/VXGI/VxgiVoxelizeFar.fx;"
+		"*.x = hide;"
+		"* = hide;";
+>;
+sampler VxgiFarVoxelPackSamp = sampler_state {
+	texture = <VxgiFarVoxelPackRT>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+shared texture VxgiFarVoxelPackNormal : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 4;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+	bool AntiAlias = false;
+>;
+sampler VxgiFarVoxelPackNormalSamp = sampler_state {
+	texture = <VxgiFarVoxelPackNormal>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiFarVoxelPack2 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 3;
+	string Format = "A8R8G8B8";
+	int MipLevels = 1;
+>;
+sampler VxgiFarVoxelPackSamp2 = sampler_state {
+	texture = <VxgiFarVoxelPack2>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiFarVoxelPackNormal2 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 3;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiFarVoxelPackNormalSamp2 = sampler_state {
+	texture = <VxgiFarVoxelPackNormal2>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiFarVoxelPackDepth : RENDERDEPTHSTENCILTARGET <
+	int Width = VXGI_TEX_WIDTH;
+	int Height = VXGI_TEX_HEIGHT * 3;
+	string Format = "D24S8";
+>;
+
+texture VxgiFarVoxelAlbedoMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "A8R8G8B8";
+	int MipLevels = 1;
+>;
+sampler VxgiFarVoxelAlbedoSamp = sampler_state {
+	texture = <VxgiFarVoxelAlbedoMap>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiFarVoxelNormalMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiFarVoxelNormalSamp = sampler_state {
+	texture = <VxgiFarVoxelNormalMap>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+sampler VxgiFarVoxelNormalSampPoint = sampler_state {
+	texture = <VxgiFarVoxelNormalMap>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiFarVoxelDepthBuffer : RENDERDEPTHSTENCILTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "D24S8";
+>;
+
+texture VxgiFarVoxelSHMap : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2 * 4;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiFarVoxelSHSamp = sampler_state {
+	texture = <VxgiFarVoxelSHMap>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+
+texture VxgiFarVoxelMap2 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH2;
+	int Height = VXGI_TEX_HEIGHT2;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiFarVoxelSamp2 = sampler_state {
+	texture = <VxgiFarVoxelMap2>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+sampler VxgiFarVoxelSamp2Point = sampler_state {
+	texture = <VxgiFarVoxelMap2>;
+	VXGI_SAMPLE_POINT_BORDER
+};
+
+texture VxgiFarVoxelMap3 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH3;
+	int Height = VXGI_TEX_HEIGHT3;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiFarVoxelSamp3 = sampler_state {
+	texture = <VxgiFarVoxelMap3>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+
+texture VxgiFarVoxelMap4 : RENDERCOLORTARGET <
+	int Width = VXGI_TEX_WIDTH4;
+	int Height = VXGI_TEX_HEIGHT4;
+	string Format = "A16B16G16R16F";
+	int MipLevels = 1;
+>;
+sampler VxgiFarVoxelSamp4 = sampler_state {
+	texture = <VxgiFarVoxelMap4>;
+	VXGI_SAMPLE_LINEAR_BORDER
+};
+
+#endif
+
+// Runtime VXGI debug visualization consumed by DebugController.fx.
+shared texture VxgiDebugMap : RENDERCOLORTARGET <
+	float2 ViewportRatio = { 1.0, 1.0 };
+	bool AntiAlias = false;
+	string Format = "A16B16G16R16F";
+	float4 ClearColor = { 0, 0, 0, 0 };
+>;
+sampler VxgiDebugMapSamp = sampler_state {
+	texture = <VxgiDebugMap>;
+	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = NONE;
+	AddressU = CLAMP; AddressV = CLAMP;
+};
+
 // Screen-space cone-traced specular GI (bilinear blur ping-pong).
 texture VxgiSpecMap : RENDERCOLORTARGET <
 	float2 ViewportRatio = { 1.0, 1.0 };

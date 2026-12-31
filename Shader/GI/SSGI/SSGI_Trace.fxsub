@@ -48,7 +48,7 @@ float3 SampleSkyRadiance(float2 skyUv)
 float4 SSGIPassPS(in float4 uvCoord : TEXCOORD0, in float3 viewDir : TEXCOORD1) : COLOR
 {
 	float zOrigin = GetSSGILinearDepth(uvCoord.xy);
-	if (!(zOrigin > 0.0f && zOrigin < 1000.0f))
+	if (!(zOrigin > 0.0f && zOrigin < SSGI_MAX_DEPTH))
 		clip(-1);
 
 	float4 projInfo = GetProjConstant();
@@ -151,7 +151,7 @@ float4 SSGIPassPS(in float4 uvCoord : TEXCOORD0, in float3 viewDir : TEXCOORD1) 
 			float4 g8 = tex2Dlod(Gbuffer8Map, float4(currentUv, 0.0f, 0.0f));
 			float zSample = g8.r;
 
-			if (zSample > 1e-3f && zSample < 1000.0f)
+			if (zSample > 1e-3f && zSample < SSGI_MAX_DEPTH)
 			{
 				float zDiff = zRay - zSample;
 

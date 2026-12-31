@@ -24,9 +24,13 @@ currently unverified. It is not a bug list; use the issue tracker for that.
 - **SSR roughness**: reflections are prefiltered from a four-level radiance
   pyramid, not from a true GGX convolution. Very rough reflections are an
   approximation.
-- **VXGI (`GI_ENABLE 4`)**: the voxel grid is finite (64^3 voxels, centered on
-  `ray.x` and snapped to voxel boundaries). Geometry outside the grid receives
-  no voxel GI. Only sun light (RSM) and voxelized emissive materials inject
+- **VXGI (`GI_ENABLE 4`)**: the voxel grids are finite (static 64^3 cascades,
+  centered on `ray.x` and snapped to voxel boundaries). The near grid keeps the
+  `VXGI_VOXEL_WORLD_SIZE` detail (256 units across by default); the optional
+  far cascade (`VXGI_FAR_ENABLE 1`, `VXGI_FAR_VOXEL_WORLD_SIZE 16` by default)
+  covers 1024 units across with coarser voxels, reduced cone taps and no
+  temporal history. Geometry outside the far grid receives no voxel GI. Only
+  sun light (RSM) and voxelized emissive materials inject
   radiance; ray-mmd local lights are shaded directly through `LightMap` but are
   not injected into the voxel volume. Visible emissive materials are captured
   automatically from Gbuffer7/8 (exact preset color and intensity); only
@@ -34,8 +38,8 @@ currently unverified. It is not a bug list; use the issue tracker for that.
   assigned on the `VoxelPackRT` MME tab.
   Temporal probe reprojection assumes a stationary grid and static geometry;
   disable `VXGI_TEMPORAL_REPROJECTION` for moving stages. The atlas set is
-  VRAM-heavy (roughly 100+ MB at 1080p including the 4096x896 bounce workspace
-  and screen-space specular buffers).
+  VRAM-heavy (roughly 140+ MB at 1080p including the far cascade, the
+  4096x896 bounce workspace and screen-space specular buffers).
 - **VXGI specular**: cone-traced specular uses the same voxel radiance as
   diffuse GI and complements SSR/IBL; it is not a full BRDF specular voxel
   representation and does not replace SSR for mirror reflections.
