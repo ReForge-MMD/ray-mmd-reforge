@@ -338,4 +338,25 @@ float2 ComputeMoments(float depth)
 	return moments;
 }
 
+// Blender EEVEE shadow_normal_offset: texel-aware normal offset.
+float ShadowNormalOffset(float3 Ng, float3 L, float texelRadius)
+{
+	float cosTheta = abs(dot(Ng, L));
+	float slopeOffset = sqrt(saturate(1.0f - cosTheta * cosTheta));
+	const float maxAngularQuantizationError = 0.534f;
+	const float maxErrorCosInv = 1.0f / cos(maxAngularQuantizationError);
+	const float maxErrorAdjacentPolygon = 0.195f;
+	return (slopeOffset * maxErrorCosInv + maxErrorAdjacentPolygon) * texelRadius;
+}
+
+// Blender EEVEE shadow_terminator_offset.
+float ShadowTerminatorOffset(float3 N, float3 L, float normalOffset, float geometryOffset)
+{
+	if (geometryOffset == 0.0f)
+		return 0.0f;
+	float cosTheta = dot(N, L);
+	float offsetAmount = saturate(1.0f - cosTheta / geometryOffset);
+	return offsetAmount * normalOffset;
+}
+
 #endif // _SHADOWS_SHADOW_COMMON_FXSUB_

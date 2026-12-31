@@ -1,61 +1,198 @@
+// Motion blur based on Blender's EEVEE/compositor velocity gather (Guertin et al.).
+// ponytail: symmetric spatial gather around the current velocity only (no previous/next
+// temporal velocity pair); upgrade path is the two-velocity VelocityMap contract.
 
-float4 PostProcessMotionBlurPS(in float2 uv : TEXCOORD0, uniform sampler2D source) : COLOR
+texture MotionVectorMap : RENDERCOLORTARGET<float2 ViewportRatio={1.0, 1.0}; string Format="A16B16G16R16F";>;
+texture MotionTileMap : RENDERCOLORTARGET<float2 ViewportRatio={0.0625, 0.0625}; string Format="A16B16G16R16F";>;
+texture MotionTileDilatedMap : RENDERCOLORTARGET<float2 ViewportRatio={0.0625, 0.0625}; string Format="A16B16G16R16F";>;
+
+sampler MotionVectorMapPointSamp = sampler_state {
+	texture = <MotionVectorMap>;
+	MinFilter = POINT; MagFilter = POINT; MipFilter = NONE;
+	AddressU = CLAMP; AddressV = CLAMP;
+};
+sampler MotionTileMapPointSamp = sampler_state {
+	texture = <MotionTileMap>;
+	MinFilter = POINT; MagFilter = POINT; MipFilter = NONE;
+	AddressU = CLAMP; AddressV = CLAMP;
+};
+sampler MotionTileDilatedMapPointSamp = sampler_state {
+	texture = <MotionTileDilatedMap>;
+	MinFilter = POINT; MagFilter = POINT; MipFilter = NONE;
+	AddressU = CLAMP; AddressV = CLAMP;
+};
+
+static const float2 MotionBlurTileDims = max(floor(ViewportSize / float(mMotionBlurTileSize)), 1.0);
+
+float MotionBlurVelocityLength(float2 velocity)
 {
-	float linearDepth = tex2Dlod(Gbuffer8Map, float4(uv, 0, 0)).r;
-	
-	// If it's the skybox/background, don't motion blur (or blur based on camera rotation only)
-	if (linearDepth > 999.0f)
-	{
-		return tex2Dlod(source, float4(uv, 0, 0));
-	}
+	return length(velocity * float2(ViewportAspect, 1.0f));
+}
 
+float4 MotionBlurVelocityPS(in float2 uv : TEXCOORD0) : COLOR
+{
+	float rawDepth = tex2Dlod(Gbuffer8Map, float4(uv, 0, 0)).r;
+	float reprojDepth = min(rawDepth, 2000.0f);
 	float4 projInfo = GetProjConstant();
-	float3 viewPosition = GetViewPosition(projInfo, uv, linearDepth);
-	float3 worldPosition = mul(float4(viewPosition, 1.0), matViewInverse).xyz;
+	float3 viewPosition = GetViewPosition(projInfo, uv, reprojDepth);
+	float3 worldPosition = mul(float4(viewPosition, 1.0f), matViewInverse).xyz;
 
 	float4x4 matViewProjectPrev = GetPrevViewProject();
-	float4 prevClipPos = mul(float4(worldPosition, 1.0), matViewProjectPrev);
-	float2 prevUV = (prevClipPos.xy / max(prevClipPos.w, 1e-5)) * float2(0.5, -0.5) + 0.5;
+	float4 prevClipPos = mul(float4(worldPosition, 1.0f), matViewProjectPrev);
+	float2 prevUV = (prevClipPos.xy / max(prevClipPos.w, 1e-5f)) * float2(0.5f, -0.5f) + 0.5f;
 
-	float2 camVelocity = uv - prevUV;
-	float2 velocity = camVelocity;
+	float2 velocity = uv - prevUV;
+	float objectMask = 0.0f;
 
 #if POST_MOTION_BLUR_ENABLE == 2
 	float4 objVelSample = tex2Dlod(VelocityMapSamp, float4(uv, 0, 0));
-	float2 objVelocity = (objVelSample.xy - 0.5f) * 4.0f; // Decode normalized velocity
-	if (objVelSample.a > 0.5f && (abs(objVelocity.x) > 1e-4f || abs(objVelocity.y) > 1e-4f))
-	{
-		velocity = objVelocity;
-	}
+	float2 objVelocity = (objVelSample.xy - 0.5f) * 4.0f;
+	objectMask = step(0.5f, objVelSample.a) * step(1e-4f, length(objVelocity));
+	// VelocityMap already stores the object's full screen-space motion (camera + object),
+	// so replace camera reprojection only where an animated object wrote a velocity.
+	velocity = lerp(velocity, objVelocity, objectMask);
 #endif
-	
-	// Clamp velocity to prevent massive smearing during teleports/camera cuts.
-	// Measure the length in isotropic screen units (x in height fractions) so the
-	// limit is not axis-dependent on non-square viewports, but keep the raw UV
-	// velocity for sampling.
-	float maxVelocity = 0.05f; // 5% of screen width
-	float velocityLen = length(velocity * float2(ViewportAspect, 1.0f));
-	if (velocityLen > maxVelocity)
-	{
-		velocity = velocity * (maxVelocity / velocityLen);
-	}
-	
-	// 12-tap linear motion blur
-	int numSamples = 12;
-	float3 color = 0.0f;
-	
-	// Scale velocity by shutter speed (e.g. 0.5 = 180 degree shutter)
-	float shutterSpeed = 0.7f;
-	velocity *= shutterSpeed;
 
-	for (int i = 0; i < numSamples; i++)
+	float velocityLen = MotionBlurVelocityLength(velocity);
+	if (velocityLen > mMotionBlurMaxScreenVelocity)
 	{
-		float offset = (float(i) / float(numSamples - 1)) - 0.5f;
-		float2 sampleUV = uv + velocity * offset;
-		color += tex2Dlod(source, float4(sampleUV, 0, 0)).rgb;
+		velocity *= mMotionBlurMaxScreenVelocity / velocityLen;
 	}
-	
-	color /= float(numSamples);
 
-	return float4(color, 1.0f);
+	return float4(velocity, rawDepth, objectMask);
+}
+
+float4 MotionBlurTileMaxPS(in float2 uv : TEXCOORD0) : COLOR
+{
+	int2 tileIndex = int2(floor(uv * MotionBlurTileDims));
+	float2 basePixel = float2(tileIndex * mMotionBlurTileSize);
+	float2 bestVelocity = 0.0f;
+	float bestLength = 0.0f;
+
+	[loop]
+	for (int y = 0; y < mMotionBlurTileSize; y++)
+	{
+		[loop]
+		for (int x = 0; x < mMotionBlurTileSize; x++)
+		{
+			float2 sampleUV = (basePixel + float2(x, y) + 0.5f) / ViewportSize;
+			float2 velocity = tex2Dlod(MotionVectorMapPointSamp, float4(sampleUV, 0, 0)).xy;
+			float velocityLength = MotionBlurVelocityLength(velocity);
+			if (velocityLength > bestLength)
+			{
+				bestLength = velocityLength;
+				bestVelocity = velocity;
+			}
+		}
+	}
+
+	return float4(bestVelocity, 0.0f, 0.0f);
+}
+
+float4 MotionBlurTileDilatePS(in float2 uv : TEXCOORD0) : COLOR
+{
+	int2 tileIndex = int2(floor(uv * MotionBlurTileDims));
+	int2 maxTile = int2(MotionBlurTileDims) - 1;
+	float2 bestVelocity = 0.0f;
+	float bestLength = 0.0f;
+
+	[unroll]
+	for (int y = -1; y <= 1; y++)
+	{
+		[unroll]
+		for (int x = -1; x <= 1; x++)
+		{
+			int2 neighbor = clamp(tileIndex + int2(x, y), int2(0, 0), maxTile);
+			float2 sampleUV = (float2(neighbor) + 0.5f) / MotionBlurTileDims;
+			float2 velocity = tex2Dlod(MotionTileMapPointSamp, float4(sampleUV, 0, 0)).xy;
+			float velocityLength = MotionBlurVelocityLength(velocity);
+			if (velocityLength > bestLength)
+			{
+				bestLength = velocityLength;
+				bestVelocity = velocity;
+			}
+		}
+	}
+
+	return float4(bestVelocity, 0.0f, 0.0f);
+}
+
+void MotionBlurGatherSample(
+	sampler2D source,
+	float2 screenUV,
+	float centerDepth,
+	float centerMotionLength,
+	float2 offset,
+	float offsetLength,
+	inout float4 fg,
+	inout float4 bg,
+	inout float3 weight)
+{
+	float2 sampleUV = screenUV - offset;
+	float4 velocitySample = tex2Dlod(MotionVectorMapPointSamp, float4(sampleUV, 0, 0));
+	float2 sampleMotion = velocitySample.xy * mMotionBlurShutter;
+	float sampleDepth = velocitySample.z;
+	float sampleMotionLength = length(sampleMotion * ViewportSize);
+	float4 sampleColor = tex2Dlod(source, float4(sampleUV, 0, 0));
+
+	// depth_compare: x is background weight, y is foreground weight (linear depth)
+	float2 depthWeight = clamp(0.5f + float2(mMotionBlurDepthScale, -mMotionBlurDepthScale) * (sampleDepth - centerDepth), 0.0f, 1.0f);
+	float2 spreadWeight = clamp(float2(centerMotionLength, sampleMotionLength) - offsetLength + 1.0f, 0.0f, 1.0f);
+	float dirWeight = (sampleMotionLength < 0.5f) ? 1.0f : ((dot(offset, sampleMotion) > 0.0f) ? 1.0f : 0.0f);
+
+	// weights.x = background, weights.y = foreground, weights.z = direction
+	float3 weights;
+	weights.xy = depthWeight * spreadWeight * dirWeight;
+	weights.z = dirWeight;
+	fg += sampleColor * weights.y;
+	bg += sampleColor * weights.x;
+	weight += weights;
+}
+
+float4 MotionBlurGatherPS(in float2 uv : TEXCOORD0, uniform sampler2D source) : COLOR
+{
+	float centerDepth = tex2Dlod(Gbuffer8Map, float4(uv, 0, 0)).r;
+	float4 centerVelocity = tex2Dlod(MotionVectorMapPointSamp, float4(uv, 0, 0));
+	float2 centerMotion = centerVelocity.xy * mMotionBlurShutter;
+	float2 maxMotion = tex2Dlod(MotionTileDilatedMapPointSamp, float4(uv, 0, 0)).xy * mMotionBlurShutter;
+
+	float centerMotionLength = length(centerMotion * ViewportSize);
+	float maxMotionLength = length(maxMotion * ViewportSize);
+	if (maxMotionLength < centerMotionLength)
+	{
+		maxMotion = centerMotion;
+		maxMotionLength = centerMotionLength;
+	}
+
+	float4 centerColor = tex2Dlod(source, float4(uv, 0, 0));
+	if (maxMotionLength < 0.5f)
+	{
+		return float4(centerColor.rgb, 1.0f);
+	}
+
+	float4 fg = 0.0f;
+	float4 bg = 0.0f;
+	float3 weight = float3(0.0f, 0.0f, 1.0f);
+
+	[loop]
+	for (int i = 0; i < mMotionBlurSampleCount; i++)
+	{
+		float t = (float(i) + 0.5f) / float(mMotionBlurSampleCount);
+		float2 offset = maxMotion * t;
+		float offsetLength = maxMotionLength * t;
+		MotionBlurGatherSample(source, uv, centerDepth, centerMotionLength, offset, offsetLength, fg, bg, weight);
+		MotionBlurGatherSample(source, uv, centerDepth, centerMotionLength, -offset, offsetLength, fg, bg, weight);
+	}
+
+	float centerWeight = 1.0f / (50.0f * float(mMotionBlurSampleCount) * 4.0f);
+	bg += centerColor * centerWeight;
+	weight.x += centerWeight;
+	centerColor = bg / max(weight.x, 1e-5f);
+
+	fg += bg;
+	weight.y += weight.x;
+	float blendFactor = clamp(1.0f - weight.y / max(weight.z, 1e-5f), 0.0f, 1.0f);
+	float4 color = fg / max(weight.z, 1e-5f) + centerColor * blendFactor;
+
+	return float4(color.rgb, 1.0f);
 }

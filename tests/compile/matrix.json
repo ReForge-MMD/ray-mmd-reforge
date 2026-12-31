@@ -129,6 +129,103 @@
         { "source": "ray.fx", "entry": "VxgiInjectLightVoxelPS" },
         { "source": "ray.fx", "entry": "SSGIPassPS" }
       ]
+    },
+    {
+      "name": "motion_blur",
+      "set": { "POST_MOTION_BLUR_ENABLE": "1" },
+      "entries": [
+        { "source": "ray.fx", "entry": "MotionBlurVelocityPS" },
+        { "source": "ray.fx", "entry": "MotionBlurTileMaxPS" },
+        { "source": "ray.fx", "entry": "MotionBlurTileDilatePS" },
+        { "source": "ray.fx", "entry": "MotionBlurGatherPS" }
+      ]
+    },
+    {
+      "name": "motion_blur_objects",
+      "set": { "POST_MOTION_BLUR_ENABLE": "2" },
+      "entries": [
+        { "source": "ray.fx", "entry": "MotionBlurVelocityPS" },
+        { "source": "ray.fx", "entry": "MotionBlurGatherPS" }
+      ]
+    },
+    {
+      "name": "bokeh_legacy",
+      "set": { "BOKEH_MODE": "1" },
+      "entries": [
+        { "source": "ray.fx", "entry": "ComputeBokehKernelPS" },
+        { "source": "ray.fx", "entry": "ComputeBokehWeightPS" },
+        { "source": "ray.fx", "entry": "ComputeBokehFarPS" },
+        { "source": "ray.fx", "entry": "ComputeBokehNearPS" }
+      ]
+    },
+    {
+      "name": "bokeh_hexagonal",
+      "set": { "BOKEH_MODE": "2" },
+      "entries": [
+        { "source": "ray.fx", "entry": "ComputeHexagonalBlurXPS" },
+        { "source": "ray.fx", "entry": "ComputeHexagonalBlurYPS" },
+        { "source": "ray.fx", "entry": "ComputeBokehBlurPS" }
+      ]
+    },
+    {
+      "name": "bokeh_lut",
+      "set": { "BOKEH_MODE": "3" },
+      "entries": [
+        { "source": "ray.fx", "entry": "ComputeBokehLutPS" },
+        { "source": "ray.fx", "entry": "ComputeCoCTilePS" },
+        { "source": "ray.fx", "entry": "ComputeBokehFarPS" },
+        { "source": "ray.fx", "entry": "ComputeBokehNearPS" },
+        { "source": "ray.fx", "entry": "ComputeBokehFinalPS" }
+      ]
+    },
+    {
+      "name": "bloom_dual",
+      "set": { "HDR_BLOOM_FILTER_MODE": "1" },
+      "entries": [
+        { "source": "ray.fx", "entry": "BloomDownsamplePS" },
+        { "source": "ray.fx", "entry": "BloomUpsampleAccumPS" },
+        { "source": "ray.fx", "entry": "GlareLightCompPS" }
+      ]
+    },
+    {
+      "name": "bloom_legacy",
+      "set": { "HDR_BLOOM_FILTER_MODE": "0" },
+      "entries": [
+        { "source": "ray.fx", "entry": "BloomBlurPS" },
+        { "source": "ray.fx", "entry": "HDRDownsamplePS" }
+      ]
+    },
+    {
+      "name": "ltc",
+      "set": { "LTC_IMPROVED": "1", "MULTI_LIGHT_ENABLE": "1" },
+      "entries": [
+        { "source": "Lighting/RectangleLight/Default/rectangle_lighting.fx", "entry": "LightSourcePS" },
+        { "source": "Lighting/RectangleLight/Default/rectangle_lighting.fx", "entry": "LightSourceShadowlessPS" },
+        { "source": "Lighting/DiskLight/Default/disk_lighting.fx", "entry": "LightSourcePS" },
+        { "source": "Lighting/DiskLight/Default/disk_lighting.fx", "entry": "LightSourceShadowlessPS" }
+      ]
+    },
+    {
+      "name": "ltc_legacy",
+      "set": { "LTC_IMPROVED": "0", "MULTI_LIGHT_ENABLE": "1" },
+      "entries": [
+        { "source": "Lighting/RectangleLight/Default/rectangle_lighting.fx", "entry": "LightSourcePS" },
+        { "source": "Lighting/DiskLight/Default/disk_lighting.fx", "entry": "LightSourcePS" }
+      ]
+    },
+    {
+      "name": "glass_off",
+      "set": { "GLASS_REFRACTION": "0" },
+      "entries": [
+        { "source": "ray.fx", "entry": "ShadingOpacityPS" }
+      ]
+    },
+    {
+      "name": "shadow_legacy_bias",
+      "set": { "SHADOW_OPTIMIZED_BIAS": "0" },
+      "entries": [
+        { "source": "ray.fx", "entry": "ShadowMapGenPS" }
+      ]
     }
   ]
 }

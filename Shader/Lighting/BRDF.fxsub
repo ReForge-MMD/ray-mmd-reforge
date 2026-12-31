@@ -1028,6 +1028,21 @@ float3 HairBacklightTransmission(MaterialParam material, float3 N, float3 L, flo
 }
 #endif
 
+/** Beer-Lambert slab transmittance at an incident angle (OpenPBR / Blender). */
+float3 SlabTransmittanceAtAngle(float3 color, float cosThetaI, float ior)
+{
+	float denom = sqrt(max(ior * ior - (1.0f - cosThetaI * cosThetaI), 1e-6f));
+	float invCosThetaT = ior / denom;
+	return pow(saturate(color), float3(invCosThetaT, invCosThetaT, invCosThetaT));
+}
+
+/** Thin-walled glass transmission roughness correction (OpenPBR / Blender). */
+float ThinGlassTransmissionRoughness(float roughness, float ior)
+{
+	float factor = sqrt(max(3.4f * (ior - 1.0f) * pow2(ior - 0.5f) / max(pow2(ior) * ior, 1e-5f), 0.0f));
+	return saturate(roughness * factor);
+}
+
 float2x3 SurfaceEnergy(MaterialParam material, float3 N, float3 L, float3 V, float shadow, float normalizeFactor = 1.0)
 {
 	float nl = dot(N, L);

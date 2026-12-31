@@ -171,6 +171,76 @@ float4 HDRDownsamplePS(in float2 coord : TEXCOORD0, uniform sampler source, unif
 	return float4(result, 0.0f);
 }
 
+float4 BloomKarisWeightedSum(float4 c0, float4 c1, float4 c2, float4 c3)
+{
+	float4 b = float4(max3(c0.rgb), max3(c1.rgb), max3(c2.rgb), max3(c3.rgb));
+	float4 w = 1.0f / (b + 1.0f);
+	return (c0 * w.x + c1 * w.y + c2 * w.z + c3 * w.w) / max(w.x + w.y + w.z + w.w, 1e-5f);
+}
+
+float4 BloomDownsamplePS(
+	in float2 coord : TEXCOORD0,
+	uniform sampler source,
+	uniform float2 texelSize,
+	uniform bool karis) : COLOR
+{
+	float2 p = texelSize;
+	float4 center = tex2Dlod(source, float4(coord, 0, 0));
+	float4 upperLeftNear = tex2Dlod(source, float4(coord + p * float2(-1.0f, 1.0f), 0, 0));
+	float4 upperRightNear = tex2Dlod(source, float4(coord + p * float2(1.0f, 1.0f), 0, 0));
+	float4 lowerLeftNear = tex2Dlod(source, float4(coord + p * float2(-1.0f, -1.0f), 0, 0));
+	float4 lowerRightNear = tex2Dlod(source, float4(coord + p * float2(1.0f, -1.0f), 0, 0));
+	float4 leftFar = tex2Dlod(source, float4(coord + p * float2(-2.0f, 0.0f), 0, 0));
+	float4 rightFar = tex2Dlod(source, float4(coord + p * float2(2.0f, 0.0f), 0, 0));
+	float4 upperFar = tex2Dlod(source, float4(coord + p * float2(0.0f, 2.0f), 0, 0));
+	float4 lowerFar = tex2Dlod(source, float4(coord + p * float2(0.0f, -2.0f), 0, 0));
+	float4 upperLeftFar = tex2Dlod(source, float4(coord + p * float2(-2.0f, 2.0f), 0, 0));
+	float4 upperRightFar = tex2Dlod(source, float4(coord + p * float2(2.0f, 2.0f), 0, 0));
+	float4 lowerLeftFar = tex2Dlod(source, float4(coord + p * float2(-2.0f, -2.0f), 0, 0));
+	float4 lowerRightFar = tex2Dlod(source, float4(coord + p * float2(2.0f, -2.0f), 0, 0));
+
+	float4 result;
+	if (karis)
+	{
+		float4 centerGroup = BloomKarisWeightedSum(upperLeftNear, upperRightNear, lowerRightNear, lowerLeftNear);
+		float4 upperLeftGroup = BloomKarisWeightedSum(upperLeftFar, upperFar, center, leftFar);
+		float4 upperRightGroup = BloomKarisWeightedSum(upperFar, upperRightFar, rightFar, center);
+		float4 lowerRightGroup = BloomKarisWeightedSum(center, rightFar, lowerRightFar, lowerFar);
+		float4 lowerLeftGroup = BloomKarisWeightedSum(leftFar, center, lowerFar, lowerLeftFar);
+		result = 0.5f * centerGroup + 0.125f * (upperLeftGroup + upperRightGroup + lowerRightGroup + lowerLeftGroup);
+	}
+	else
+	{
+		result = (4.0f / 32.0f) * center +
+			(4.0f / 32.0f) * (upperLeftNear + upperRightNear + lowerLeftNear + lowerRightNear) +
+			(2.0f / 32.0f) * (leftFar + rightFar + upperFar + lowerFar) +
+			(1.0f / 32.0f) * (upperLeftFar + upperRightFar + lowerLeftFar + lowerRightFar);
+	}
+
+	return float4(result.rgb, 1.0f);
+}
+
+float4 BloomUpsampleAccumPS(
+	in float2 coord : TEXCOORD0,
+	uniform sampler source,
+	uniform sampler base,
+	uniform float2 texelSize) : COLOR
+{
+	float2 p = texelSize;
+	float4 upsampled = 0.0f;
+	upsampled += (4.0f / 16.0f) * tex2Dlod(source, float4(coord, 0, 0));
+	upsampled += (2.0f / 16.0f) * tex2Dlod(source, float4(coord + p * float2(-1.0f, 0.0f), 0, 0));
+	upsampled += (2.0f / 16.0f) * tex2Dlod(source, float4(coord + p * float2(0.0f, 1.0f), 0, 0));
+	upsampled += (2.0f / 16.0f) * tex2Dlod(source, float4(coord + p * float2(1.0f, 0.0f), 0, 0));
+	upsampled += (2.0f / 16.0f) * tex2Dlod(source, float4(coord + p * float2(0.0f, -1.0f), 0, 0));
+	upsampled += (1.0f / 16.0f) * tex2Dlod(source, float4(coord + p * float2(-1.0f, -1.0f), 0, 0));
+	upsampled += (1.0f / 16.0f) * tex2Dlod(source, float4(coord + p * float2(-1.0f, 1.0f), 0, 0));
+	upsampled += (1.0f / 16.0f) * tex2Dlod(source, float4(coord + p * float2(1.0f, -1.0f), 0, 0));
+	upsampled += (1.0f / 16.0f) * tex2Dlod(source, float4(coord + p * float2(1.0f, 1.0f), 0, 0));
+	float4 baseColor = tex2Dlod(base, float4(coord, 0, 0));
+	return float4(upsampled.rgb + baseColor.rgb, 1.0f);
+}
+
 void GlareDetectionVS(
 	in float4 Position : POSITION,
 	in float2 Texcoord : TEXCOORD,

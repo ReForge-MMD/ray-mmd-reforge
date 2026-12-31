@@ -48,6 +48,15 @@ float SampleCascadeSingle(
 // -----------------------------------------------------------------------------
 // Evaluate Cascaded Sun Shadows
 // -----------------------------------------------------------------------------
+float ShadowCascadeScale(float depth)
+{
+	float4 splits = CreateFrustumSplitPoint(mPSSMCascadeZMin, mPSSMCascadeZMax, mPSSMCascadeLambda);
+	if (depth < splits.x) return lightCropParams[0].x;
+	if (depth < splits.y) return lightCropParams[1].x;
+	if (depth < splits.z) return lightCropParams[2].x;
+	return lightCropParams[3].x;
+}
+
 float EvaluateCascadedShadow(MaterialParam material, float3 viewPosition, float2 screenUV)
 {
 	float3 L = mul(-SunDirection, (float3x3)matView);
@@ -63,8 +72,17 @@ float EvaluateCascadedShadow(MaterialParam material, float3 viewPosition, float2
 
 	float normalBiasScale = saturate(1.0f - saturate(cosTheta));
 
+#if SHADOW_OPTIMIZED_BIAS
+	// Texel-aware normal offset + terminator offset (Blender EEVEE formulas).
+	float cascadeScale = ShadowCascadeScale(material.linearDepth);
+	float texelRadius = 1.41421356f / (float(SHADOW_MAP_SIZE) * max(cascadeScale, 1e-5f));
+	float normalOffset = mShadowNormalOffsetScale * ShadowNormalOffset(material.normal, L, texelRadius);
+	float terminatorOffset = ShadowTerminatorOffset(material.normal, L, mShadowTerminatorNormal, mShadowTerminatorGeometry);
+	float3 biasedViewPosition = viewPosition + material.normal * (normalOffset + terminatorOffset);
+#else
 	// Normal offset bias in view space to eliminate acne on curved surfaces
 	float3 biasedViewPosition = viewPosition + material.normal * (0.02f + 0.05f * normalBiasScale);
+#endif
 
 	float4 proj = mul(float4(biasedViewPosition, 1.0f), matLightProjectFromCameraView);
 

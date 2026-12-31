@@ -253,11 +253,17 @@ def main() -> int:
             print(f"error: source not found: {source}", file=sys.stderr)
             return 2
 
-    temp_root = Path(tempfile.mkdtemp(prefix="ray-mmd-shim-"))
+    temp_base = Path(tempfile.mkdtemp(prefix="ray-mmd-shim-"))
+    temp_root = temp_base / "project"
     failures = 0
     try:
         copy_shader_tree(root, temp_root)
         apply_overrides(temp_root, args.set)
+        # MME resolves nested includes relative to the top-level effect directory
+        # (e.g. Lighting/.../Default/*.fx uses ../../../shader and ../../../*.conf).
+        for config in temp_root.glob("*.conf"):
+            shutil.copy2(config, temp_base / config.name)
+        shutil.copytree(temp_root / "shader", temp_base / "shader")
 
         for source, entry, profile in jobs:
             shim_source = temp_root / source
@@ -271,6 +277,8 @@ def main() -> int:
                 entry,
                 "/I",
                 str(temp_root),
+                "/I",
+                str(temp_base),
                 "/Fo",
                 str(output),
                 str(shim_source),
@@ -291,9 +299,9 @@ def main() -> int:
         return 1 if failures else 0
     finally:
         if args.keep:
-            print(f"shim tree kept at {temp_root}")
+            print(f"shim tree kept at {temp_base}")
         else:
-            shutil.rmtree(temp_root, ignore_errors=True)
+            shutil.rmtree(temp_base, ignore_errors=True)
 
 
 if __name__ == "__main__":

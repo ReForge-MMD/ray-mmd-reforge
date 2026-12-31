@@ -700,10 +700,11 @@ float4 ShadingTransparentPS(
 		s2 = any(s2) ? s2 : srgb2linear(tex2Dlod(ScnSamp, float4(uv2, 0, 0)).rgb);
 		s3 = any(s3) ? s3 : srgb2linear(tex2Dlod(ScnSamp, float4(uv3, 0, 0)).rgb);
 
-		// Beer-Lambert physical volumetric absorption
-		float glassThickness = max(0.2f, refrMultiplier * 1.5f);
-		float3 absorptionCoeff = -log(max(material.albedo, 0.02f));
-		float3 transmittance = saturate(exp(-absorptionCoeff * glassThickness));
+		// Beer-Lambert angle-dependent slab transmittance.
+		// material.albedo stays the normal-incidence transmittance so glass presets keep their color.
+		float iorGlass = (material.customDataA > 1.0f) ? material.customDataA : 1.5f;
+		float cosThetaI = max(abs(dot(material.normal, V)), 1e-4f);
+		float3 transmittance = SlabTransmittanceAtAngle(saturate(material.albedo), cosThetaI, iorGlass);
 		s0 *= transmittance;
 		s1 *= transmittance;
 		s2 *= transmittance;
@@ -717,9 +718,12 @@ float4 ShadingTransparentPS(
 		prefilteredRefract = max(0.0f, specInt0 + specInt1 + specInt2 + specInt3);
 
 		// Rough glass transmittance multi-tap diffusion blur
-		if (glassRoughness > 0.01f)
+		bool thickGlass = (material.customDataA > 1.2f);
+		float thinRoughness = saturate(ThinGlassTransmissionRoughness(glassRoughness, iorGlass) * mGlassThinRoughnessScale);
+		float effectiveRoughness = thickGlass ? glassRoughness : thinRoughness;
+		if (effectiveRoughness > 0.01f)
 		{
-			float blurRadius = glassRoughness * 0.018f;
+			float blurRadius = effectiveRoughness * 0.018f;
 			float2 o1 = float2(0.7071f, 0.7071f) * blurRadius;
 			float2 o2 = float2(-0.7071f, 0.7071f) * blurRadius;
 			float3 blurBg = prefilteredRefract * 0.36f;

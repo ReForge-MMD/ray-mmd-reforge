@@ -191,9 +191,9 @@ void ShadingMaterial(MaterialParam material, float3 P, float3 V, inout float3 di
 
 	diffuse = SubsurfaceShading(material, material.normal, L2, V) * atten;
 #if VIDEO_MAP_FROM
-	diffuse += LTC_EvaluateRectangle(VideoMapSamp, material.normal, V, P, viewLightDirection, points);
+	diffuse += LTC_EvaluateRectangleDiffuse(VideoMapSamp, material.normal, V, P, viewLightDirection, points);
 #else
-	diffuse += LTC_EvaluateRectangle(material.normal, V, P, viewLightDirection, points);
+	diffuse += LTC_EvaluateRectangleDiffuse(material.normal, V, P, viewLightDirection, points);
 #endif
 
 	diffuse *= LightColor;

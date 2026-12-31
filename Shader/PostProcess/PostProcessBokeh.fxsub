@@ -18,6 +18,10 @@ texture FocalBokehMap : RENDERCOLORTARGET<float2 ViewportRatio={0.5, 0.5}; strin
 texture FocalBokehFarMap : RENDERCOLORTARGET<float2 ViewportRatio={0.5, 0.5}; string Format="A16B16G16R16F";>;
 texture FocalBokehNearMap : RENDERCOLORTARGET<float2 ViewportRatio={0.5, 0.5}; string Format="A16B16G16R16F";>;
 texture FocalBokehNearBlurMap : RENDERCOLORTARGET<float2 ViewportRatio={0.5, 0.5}; string Format="A16B16G16R16F";>;
+#if BOKEH_MODE == 3
+texture FocalBokehLutMap : RENDERCOLORTARGET<int2 Dimensions = {64, 64}; string Format="R16F";>;
+texture FocalCoCTileMap : RENDERCOLORTARGET<float2 ViewportRatio={0.125, 0.125}; string Format="A16B16G16R16F";>;
+#endif
 
 texture FocalBokehKernelMap : RenderColorTarget
 <
@@ -108,6 +112,22 @@ sampler FocalBokehNearBlurMapLinearSamp = sampler_state
 	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = NONE;
 	AddressU = CLAMP; AddressV = CLAMP;
 };
+
+#if BOKEH_MODE == 3
+sampler FocalBokehLutMapPointSamp = sampler_state
+{
+	texture = <FocalBokehLutMap>;
+	MinFilter = LINEAR; MagFilter = LINEAR; MipFilter = NONE;
+	AddressU = CLAMP; AddressV = CLAMP;
+};
+
+sampler FocalCoCTileMapPointSamp = sampler_state
+{
+	texture = <FocalCoCTileMap>;
+	MinFilter = POINT; MagFilter = POINT; MipFilter = NONE;
+	AddressU = CLAMP; AddressV = CLAMP;
+};
+#endif
 
 static const float2 Poisson48[48] = {
 	float2(0.36f, 0.0f),
@@ -254,6 +274,68 @@ float2 GetBokehKernel(float ring, float sample, float bladeCount, float curvatur
 
 	return float2(u, v);
 }
+
+#if BOKEH_MODE == 3
+float4 ComputeBokehLutPS(in float2 uv : TEXCOORD0) : COLOR
+{
+	float2 p = uv * 2.0f - 1.0f;
+	p.x /= max(mBokehAnamorphic, 0.05f);
+	float radius = length(p);
+	if (radius < 1e-5f)
+	{
+		return float4(1.0f, 0.0f, 0.0f, 0.0f);
+	}
+
+	float theta = atan2(p.y, p.x) + mBokehRotation;
+	float blades = floor(mBladeCount);
+	float polygonRadius = 1.0f;
+	if (blades >= 3.0f)
+	{
+		float segment = PI_2 / blades;
+		float phi = theta - floor(theta / segment) * segment;
+		polygonRadius = cos(PI / blades) / max(cos(phi - PI / blades), 1e-4f);
+	}
+	float shapeRadius = lerp(polygonRadius, 1.0f, saturate(mBokehRoundness));
+	// ponytail: R16F LUT carries only the radial multiplier; catadioptric hole is
+	// applied as a ring cutoff in the gather pass. Upgrade to a second channel if needed.
+	return float4(saturate(shapeRadius), 0.0f, 0.0f, 0.0f);
+}
+
+float4 ComputeCoCTilePS(in float2 uv : TEXCOORD0) : COLOR
+{
+	const float tileSize = 8.0f;
+	float2 tileDims = max(floor(ViewportSize / tileSize), 1.0f);
+	int2 tileIndex = int2(floor(uv * tileDims));
+	float2 basePixel = float2(tileIndex) * tileSize;
+	float fgMin = 0.0f;
+	float fgMax = 0.0f;
+	float bgMin = 0.0f;
+	float bgMax = 0.0f;
+
+	[loop]
+	for (int y = 0; y < 8; y++)
+	{
+		[loop]
+		for (int x = 0; x < 8; x++)
+		{
+			float2 sampleUV = (basePixel + float2(x, y) + 0.5f) / ViewportSize;
+			float coc = tex2Dlod(FocalCoCMapPointSamp, float4(sampleUV, 0, 0)).r;
+			if (coc < 0.0f)
+			{
+				fgMin = min(fgMin, coc);
+				fgMax = max(fgMax, coc);
+			}
+			else
+			{
+				bgMin = min(bgMin, coc);
+				bgMax = max(bgMax, coc);
+			}
+		}
+	}
+
+	return float4(fgMin, fgMax, bgMin, bgMax);
+}
+#endif
 
 float4 ComputeBokehKernelPS(in float2 screen : SV_POSITION) : COLOR
 {
@@ -408,14 +490,26 @@ float4 ComputeBokehFarPS(
 	}
 
 	float maxRadius = GetMaxBokehRadius(DOF_POSSION_RADIUS);
-	float mip = min(4.0f, abs(samp0.a) / maxRadius * float(DOF_POSSION_RADIUS) / float(DOF_POSSION_POINT_PER_RING) * 0.5f);
+#if BOKEH_MODE == 3
+	float4 tileCoC = tex2Dlod(FocalCoCTileMapPointSamp, float4(uv, 0, 0));
+	maxRadius = max(tileCoC.w * GetMaxBokehRadius(DOF_POSSION_RADIUS), abs(samp0.a));
+#endif
+	float mip = min(4.0f, abs(samp0.a) / max(GetMaxBokehRadius(DOF_POSSION_RADIUS), 1e-5f) * float(DOF_POSSION_RADIUS) / float(DOF_POSSION_POINT_PER_RING) * 0.5f);
 
 	ComputeBokehFarAccum(_MainTex_PointSampler, _MainTex_TexelSize, samp0, uv, mip, farAcc);
 
 	[loop]
 	for (int i = 0; i < DOF_POSSION_SAMPLES; i++)
 	{
-		float2 disp = ApplyCatsEyeDeformation(_CameraBokehKernel[i].xy * maxRadius, uv);
+		float2 kernel = _CameraBokehKernel[i].xy;
+#if BOKEH_MODE == 3
+		if (length(_CameraBokehKernel[i].xy) < mBokehCatadioptric)
+			continue;
+		float2 ltcDir = normalize(kernel + float2(1e-5f, 0.0f));
+		float shapeRadius = tex2Dlod(FocalBokehLutMapPointSamp, float4(ltcDir * 0.5f + 0.5f, 0, 0)).r;
+		kernel *= shapeRadius;
+#endif
+		float2 disp = ApplyCatsEyeDeformation(kernel * maxRadius, uv);
 		ComputeBokehFarAccum(_MainTex_LinearSampler, _MainTex_TexelSize, samp0, uv, disp, mip, farAcc);
 	}
 
@@ -438,13 +532,25 @@ float4 ComputeBokehNearPS(
 	}
 
 	float maxRadius = GetMaxBokehRadius(DOF_POSSION_RADIUS * 0.7f);
+#if BOKEH_MODE == 3
+	float4 tileCoC = tex2Dlod(FocalCoCTileMapPointSamp, float4(uv, 0, 0));
+	maxRadius = max(abs(tileCoC.x) * GetMaxBokehRadius(DOF_POSSION_RADIUS * 0.7f), abs(samp0.a) * 0.7f);
+#endif
 
 	ComputeBokehNearAccum(samp0, _MainTex_TexelSize, uv, nearAcc);
 
 	[loop]
 	for (int i = 0; i < DOF_POSSION_SAMPLES; i++)
 	{
-		float2 disp = ApplyCatsEyeDeformation(_CameraBokehKernel[i].xy * maxRadius, uv);
+		float2 kernel = _CameraBokehKernel[i].xy;
+#if BOKEH_MODE == 3
+		if (length(_CameraBokehKernel[i].xy) < mBokehCatadioptric)
+			continue;
+		float2 ltcDir = normalize(kernel + float2(1e-5f, 0.0f));
+		float shapeRadius = tex2Dlod(FocalBokehLutMapPointSamp, float4(ltcDir * 0.5f + 0.5f, 0, 0)).r;
+		kernel *= shapeRadius;
+#endif
+		float2 disp = ApplyCatsEyeDeformation(kernel * maxRadius, uv);
 		ComputeBokehNearAccum(_MainTex_LinearSampler, _MainTex_TexelSize, samp0, uv, disp, nearAcc);
 	}
 

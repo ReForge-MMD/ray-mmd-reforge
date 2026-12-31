@@ -547,7 +547,7 @@ static float mCausticsDispScale  = lerp(lerp(1.0f, 3.0f, mCstDispersionP), 0.0f,
 #	define BOKEH_MODE 0
 #endif
 
-#if BOKEH_MODE == 1
+#if BOKEH_MODE == 1 || BOKEH_MODE == 3
 #	include "shader/PostProcess/PostProcessBokeh.fxsub"
 #elif BOKEH_MODE == 2
 #	include "shader/PostProcess/PostProcessHexagonalBokeh.fxsub"
@@ -792,8 +792,12 @@ technique DeferredLighting<
 	"RenderColorTarget=ShadingMap; Pass=VxgiDebug;"
 #endif
 
-#if BOKEH_MODE == 1
+#if BOKEH_MODE == 1 || BOKEH_MODE == 3
 	"RenderColorTarget=AutoFocalMap;          Clear=Color; Pass=ComputeFocalDistance;"
+#if BOKEH_MODE == 3
+	"RenderColorTarget=FocalBokehLutMap;      Clear=Color; Pass=ComputeBokehLut;"
+	"RenderColorTarget=FocalCoCTileMap;       Clear=Color; Pass=ComputeCoCTile;"
+#endif
 	"RenderColorTarget=FocalBokehKernelMap;   Clear=Color; Pass=ComputeBokehKernel;"
 	"RenderColorTarget=FocalCoCMap;           Clear=Color; Pass=ComputeBokehWeight;"
 	"RenderColorTarget=FocalBokehMap;         Clear=Color; Pass=ComputeBokehFarPrefilter;"
@@ -847,6 +851,17 @@ technique DeferredLighting<
 #if HDR_STAR_MODE || HDR_FLARE_MODE
 	"RenderColorTarget=DownsampleMap2nd; Pass=HDRDownsample2nd;"
 #endif
+#if HDR_BLOOM_FILTER_MODE
+	"RenderColorTarget=BloomMap1stTemp; Pass=BloomDownsample1;"
+	"RenderColorTarget=BloomMap2ndTemp; Pass=BloomDownsample2;"
+	"RenderColorTarget=BloomMap3rdTemp; Pass=BloomDownsample3;"
+	"RenderColorTarget=BloomMap4thTemp; Pass=BloomDownsample4;"
+	"RenderColorTarget=BloomMap5th;     Pass=BloomDownsample5;"
+	"RenderColorTarget=BloomMap4th;     Pass=BloomUpsample4;"
+	"RenderColorTarget=BloomMap3rd;     Pass=BloomUpsample3;"
+	"RenderColorTarget=BloomMap2nd;     Pass=BloomUpsample2;"
+	"RenderColorTarget=BloomMap1st;     Pass=BloomUpsample1;"
+#else
 	"RenderColorTarget=BloomMap1stTemp;  Pass=BloomBlurX1;"
 	"RenderColorTarget=BloomMap1st;		 Pass=BloomBlurY1;"
 	"RenderColorTarget=BloomMap2nd;		 Pass=BloomDownsampleX2;"
@@ -861,6 +876,7 @@ technique DeferredLighting<
 	"RenderColorTarget=BloomMap5th;		 Pass=BloomDownsampleX5;"
 	"RenderColorTarget=BloomMap5thTemp;  Pass=BloomBlurX5;"
 	"RenderColorTarget=BloomMap5th;		 Pass=BloomBlurY5;"
+#endif
 #if HDR_STAR_MODE == 1 || HDR_STAR_MODE == 2
 	"RenderColorTarget=StreakMap1stTemp; Pass=Star1stStreak1st;"
 	"RenderColorTarget=StreakMap1st;	 Pass=Star1stStreak2nd;"
@@ -940,6 +956,9 @@ technique DeferredLighting<
 #endif
 
 #if POST_MOTION_BLUR_ENABLE
+	"RenderColorTarget=MotionVectorMap; Clear=Color; Pass=MotionBlurVelocity;"
+	"RenderColorTarget=MotionTileMap; Clear=Color; Pass=MotionBlurTileMax;"
+	"RenderColorTarget=MotionTileDilatedMap; Clear=Color; Pass=MotionBlurTileDilate;"
 #if POST_SHARPEN_ENABLE
 	"RenderColorTarget=ShadingMapTemp; Pass=PostProcessMotionBlur;"
 	"RenderColorTarget=TAAMatrixMap; Pass=TAAMatrixUpdatePass;"
@@ -1368,13 +1387,27 @@ technique DeferredLighting<
 	}
 #endif
 #endif
-#if BOKEH_MODE == 1
+#if BOKEH_MODE == 1 || BOKEH_MODE == 3
 	pass ComputeFocalDistance<string Script= "Draw=Buffer;";>{
 		AlphaBlendEnable = false; AlphaTestEnable = false;
 		ZEnable = false; ZWriteEnable = false;
 		VertexShader = compile vs_3_0 ScreenSpaceQuadVS();
 		PixelShader  = compile ps_3_0 ComputeFocalDistancePS();
 	}
+#if BOKEH_MODE == 3
+	pass ComputeBokehLut<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 ComputeBokehLutPS();
+	}
+	pass ComputeCoCTile<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 ComputeCoCTilePS();
+	}
+#endif
 	pass ComputeBokehKernel<string Script= "Draw=Buffer;";>{
 		AlphaBlendEnable = false; AlphaTestEnable = false;
 		ZEnable = false; ZWriteEnable = false;
@@ -1545,6 +1578,62 @@ technique DeferredLighting<
 		PixelShader  = compile ps_3_0 HDRDownsample4XPS(DownsampleSamp1st);
 	}
 #endif
+#if HDR_BLOOM_FILTER_MODE
+	pass BloomDownsample1<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 BloomDownsamplePS(DownsampleSamp1st, BloomOffset1, true);
+	}
+	pass BloomDownsample2<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 BloomDownsamplePS(BloomSamp1stTemp, BloomOffset1, false);
+	}
+	pass BloomDownsample3<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 BloomDownsamplePS(BloomSamp2ndTemp, BloomOffset2, false);
+	}
+	pass BloomDownsample4<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 BloomDownsamplePS(BloomSamp3rdTemp, BloomOffset3, false);
+	}
+	pass BloomDownsample5<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 BloomDownsamplePS(BloomSamp4thTemp, BloomOffset4, false);
+	}
+	pass BloomUpsample4<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 BloomUpsampleAccumPS(BloomSamp5th, BloomSamp4thTemp, BloomOffset4);
+	}
+	pass BloomUpsample3<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 BloomUpsampleAccumPS(BloomSamp4th, BloomSamp3rdTemp, BloomOffset3);
+	}
+	pass BloomUpsample2<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 BloomUpsampleAccumPS(BloomSamp3rd, BloomSamp2ndTemp, BloomOffset2);
+	}
+	pass BloomUpsample1<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 BloomUpsampleAccumPS(BloomSamp2nd, BloomSamp1stTemp, BloomOffset1);
+	}
+#else
 	pass BloomBlurX1<string Script= "Draw=Buffer;";>{
 		AlphaBlendEnable = false; AlphaTestEnable = false;
 		ZEnable = false; ZWriteEnable = false;
@@ -1629,6 +1718,7 @@ technique DeferredLighting<
 		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(BloomOffset5);
 		PixelShader  = compile ps_3_0 BloomBlurPS(BloomSamp5thTemp, BloomOffsetY5);
 	}
+#endif
 #if HDR_STAR_MODE == 1 || HDR_STAR_MODE == 2
 	pass Star1stStreak1st<string Script= "Draw=Buffer;";>{
 		AlphaBlendEnable = false; AlphaTestEnable = false;
@@ -1833,13 +1923,30 @@ technique DeferredLighting<
 	}
 #endif
 #if POST_MOTION_BLUR_ENABLE
-	// Input is always the AA/tonemap output in ShadingMapTemp2 (clean ping-pong:
-	// the upstream "single consumer writes into the buffer it samples" case is gone)
+	pass MotionBlurVelocity<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadVS();
+		PixelShader  = compile ps_3_0 MotionBlurVelocityPS();
+	}
+	pass MotionBlurTileMax<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 MotionBlurTileMaxPS();
+	}
+	pass MotionBlurTileDilate<string Script= "Draw=Buffer;";>{
+		AlphaBlendEnable = false; AlphaTestEnable = false;
+		ZEnable = false; ZWriteEnable = false;
+		VertexShader = compile vs_3_0 ScreenSpaceQuadOffsetVS(float2(0.0f, 0.0f));
+		PixelShader  = compile ps_3_0 MotionBlurTileDilatePS();
+	}
+	// Input is always the AA/tonemap output in ShadingMapTemp2.
 	pass PostProcessMotionBlur<string Script= "Draw=Buffer;";>{
 		AlphaBlendEnable = false; AlphaTestEnable = false;
 		ZEnable = false; ZWriteEnable = false;
 		VertexShader = compile vs_3_0 ScreenSpaceQuadVS();
-		PixelShader  = compile ps_3_0 PostProcessMotionBlurPS(ShadingMapTemp2Samp);
+		PixelShader  = compile ps_3_0 MotionBlurGatherPS(ShadingMapTemp2Samp);
 	}
 #endif
 #if AA_QUALITY == 6

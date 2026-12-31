@@ -142,7 +142,7 @@ void ShadingMaterial(MaterialParam material, float3 P, float3 V, float shadow, i
 	LTC_InitRectPoints(viewLightPosition, viewLightRight, viewLightUp, LightWidth, LightHeight, points);
 
 	diffuse = SubsurfaceShading(material, material.normal, L, V);
-	diffuse += LTC_EvaluateDisk(material.normal, V, P, viewLightDirection, points);
+	diffuse += LTC_EvaluateDiskDiffuse(material.normal, V, P, viewLightDirection, points);
 	diffuse *= atten;
 
 #if LIGHT_PARAMS_TYPE == 0

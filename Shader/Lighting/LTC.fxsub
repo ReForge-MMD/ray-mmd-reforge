@@ -1,306 +1,7 @@
-#define LUT_SIZE  64.0
-#define LUT_SCALE (LUT_SIZE - 1.0)/LUT_SIZE
-#define LUT_BIAS  0.5/LUT_SIZE
+#ifndef _SHADER_LIGHTING_LTC_FXSUB_
+#define _SHADER_LIGHTING_LTC_FXSUB_
 
-texture LTC1<string ResourceName = "../../../shader/textures/ltc_1.dds"; int Miplevels = 1;>;
-sampler LTC1Samp = sampler_state {
-	texture = <LTC1>;
-	MINFILTER = LINEAR; MAGFILTER = LINEAR; MIPFILTER = NONE;
-	ADDRESSU = CLAMP; ADDRESSV = CLAMP; SRGBTexture = TRUE;
-};
-texture LTC2<string ResourceName = "../../../shader/textures/ltc_2.dds"; int Miplevels = 1;>;
-sampler LTC2Samp = sampler_state {
-	texture = <LTC2>;
-	MINFILTER = LINEAR; MAGFILTER = LINEAR; MIPFILTER = NONE;
-	ADDRESSU = CLAMP; ADDRESSV = CLAMP; SRGBTexture = TRUE;
-};
-
-float3 IntegrateEdgeVec(float3 v1, float3 v2)
-{
-	float x = dot(v1, v2);
-	float y = abs(x);
-
-	float a = 0.8543985 + (0.4965155 + 0.0145206*y)*y;
-	float b = 3.4175940 + (4.1616724 + y)*y;
-	float v = a / b;
-
-	float theta_sintheta = (x > 0.0) ? v : 0.5 * rsqrt(1.0 - x * x) - v;
-
-	return cross(v1, v2) * theta_sintheta;
-}
-
-float IntegrateEdge(float3 v1, float3 v2)
-{
-	return IntegrateEdgeVec(v1, v2).z;
-}
-
-float determinant(float3x3 m)
-{
-	return + m[0][0]*(m[1][1]*m[2][2] - m[2][1]*m[1][2])
-		   - m[1][0]*(m[0][1]*m[2][2] - m[2][1]*m[0][2])
-		   + m[2][0]*(m[0][1]*m[1][2] - m[1][1]*m[0][2]);
-}
-
-float3 LTC_SolveCubic(float4 coeff)
-{
-	coeff.xyz /= coeff.w;
-	coeff.yz /= 3.0;
-
-	float A = coeff.w;
-	float B = coeff.z;
-	float C = coeff.y;
-	float D = coeff.x;
-
-	// Compute the Hessian and the discriminant
-	float3 Delta = float3(
-		-coeff.z*coeff.z + coeff.y,
-		-coeff.y*coeff.z + coeff.x,
-		dot(float2(coeff.z, -coeff.y), coeff.xy)
-	);
-
-	float discriminant = dot(float2(4.0*Delta.x, -Delta.y), Delta.zy);
-
-	float2 xlc, xsc;
-
-	// Algorithm A
-	{
-		float A_a = 1.0;
-		float C_a = Delta.x;
-		float D_a = -2.0*B*Delta.x + Delta.y;
-
-		// Take the cubic root of a normalized complex number
-		float theta = atan2(sqrt(discriminant), -D_a)/3.0;
-
-		float x_1a = 2.0*sqrt(-C_a)*cos(theta);
-		float x_3a = 2.0*sqrt(-C_a)*cos(theta + (2.0/3.0) * PI);
-
-		float xl;
-		if ((x_1a + x_3a) > 2.0*B)
-			xl = x_1a;
-		else
-			xl = x_3a;
-
-		xlc = float2(xl - B, A);
-	}
-
-	// Algorithm D
-	{
-		float A_d = D;
-		float C_d = Delta.z;
-		float D_d = -D*Delta.y + 2.0*C*Delta.z;
-
-		// Take the cubic root of a normalized complex number
-		float theta = atan2(D*sqrt(discriminant), -D_d)/3.0;
-
-		float x_1d = 2.0*sqrt(-C_d)*cos(theta);
-		float x_3d = 2.0*sqrt(-C_d)*cos(theta + (2.0/3.0) * PI);
-
-		float xs;
-		if (x_1d + x_3d < 2.0*C)
-			xs = x_1d;
-		else
-			xs = x_3d;
-
-		xsc = float2(-D, xs + C);
-	}
-
-	float E =  xlc.y*xsc.y;
-	float F = -xlc.x*xsc.y - xlc.y*xsc.x;
-	float G =  xlc.x*xsc.x;
-
-	float2 xmc = float2(C*F - B*G, -B*F + C*E);
-
-	float3 root = float3(xsc.x/xsc.y, xmc.x/xmc.y, xlc.x/xlc.y);
-
-	if (root.x < root.y && root.x < root.z)
-		root.xyz = root.yxz;
-	else if (root.z < root.x && root.z < root.y)
-		root.xyz = root.xzy;
-
-	return root;
-}
-
-float LTC_EvaluatePoint(float3 N, float3 V, float3 P, float3x3 invM, float3 lightPos)
-{
-	// construct orthonormal basis around N
-	float3 T1, T2;
-	T1 = normalize(V - N * dot(V, N));
-	T2 = cross(N, T1);
-
-	// rotate area light
-	float3 L = mul(float3x3(T1, T2, N), lightPos - P);
-
-	// project onto sphere
-	float3 P1 = mul(invM, normalize(L));
-
-	float len = length(P1);
-	float z = max(0.0, P1.z / len);
-
-#if 1
-	float res = abs(determinant(invM)) / (len * len * len) * z;
-	return res / dot(L, L);
-#else
-	float2 uv = float2(z * 0.5 + 0.5, len);
-	uv = uv * LUT_SCALE + LUT_BIAS;
-
-	float scale = tex2Dlod(LTC2Samp, float4(uv, 0, 0)).w;
-	float sum = len * scale;
-
-	return sum;
-#endif
-}
-
-float LTC_EvaluateRectangle(float3 N, float3 V, float3 P, float3x3 invM, float3 lightDirection, inout float3 points[4], bool face)
-{
-	// construct orthonormal basis around N
-	float3 T1, T2;
-	T1 = normalize(V - N * dot(V, N));
-	T2 = cross(N, T1);
-
-	// rotate area light in (T1, T2, N) basis
-	float3x3 tbn = mul(invM, float3x3(T1, T2, N));
-
-	// polygon (allocate 4 vertices for clipping)
-	float3 L[4];
-	L[0] = mul(tbn, points[0] - P);
-	L[1] = mul(tbn, points[1] - P);
-	L[2] = mul(tbn, points[2] - P);
-	L[3] = mul(tbn, points[3] - P);
-
-	points = L;
-
-	// project onto sphere
-	L[0] = normalize(L[0]);
-	L[1] = normalize(L[1]);
-	L[2] = normalize(L[2]);
-	L[3] = normalize(L[3]);
-
-	float3 vsum = 0.0;
-	vsum += IntegrateEdgeVec(L[0], L[1]);
-	vsum += IntegrateEdgeVec(L[1], L[2]);
-	vsum += IntegrateEdgeVec(L[2], L[3]);
-	vsum += IntegrateEdgeVec(L[3], L[0]);
-
-	float len = length(vsum);
-	float z = vsum.z/len;
-
-	if (face) z = -z;
-
-	float2 uv = float2(z * 0.5 + 0.5, len);
-	uv = uv * LUT_SCALE + LUT_BIAS;
-
-	float scale = tex2Dlod(LTC2Samp, float4(uv, 0, 0)).w;
-	float spec = len * scale;
-
-	return spec;
-}
-
-float LTC_EvaluateDisk(float3 N, float3 V, float3 P, float3x3 invM, float3 points[4], bool twoSided)
-{
-	// construct orthonormal basis around N
-	float3 T1, T2;
-	T1 = normalize(V - N * dot(V, N));
-	T2 = cross(N, T1);
-
-	// rotate area light in (T1, T2, N) basis
-	float3x3 tbn = mul(invM, float3x3(T1, T2, N));
-
-	// polygon (allocate 5 vertices for clipping)
-	float3 L_[3];
-	L_[0] = mul(tbn, points[0] - P);
-	L_[1] = mul(tbn, points[1] - P);
-	L_[2] = mul(tbn, points[2] - P);
-
-	// init ellipse
-	float3 C  = 0.5 * (L_[0] + L_[2]);
-	float3 V1 = 0.5 * (L_[1] - L_[2]);
-	float3 V2 = 0.5 * (L_[1] - L_[0]);
-
-	float d11 = dot(V1, V1);
-	float d22 = dot(V2, V2);
-	float d12 = dot(V1, V2);
-	
-	float a, b;
-
-	if (abs(d12) / sqrt(d11 * d22) > 0.0001)
-	{
-		float tr = d11 + d22;
-		float det = -d12 * d12 + d11 * d22;
-
-		// use sqrt matrix to solve for eigenvalues
-		det = sqrt(det);
-		float u = 0.5*sqrt(tr - 2.0*det);
-		float v = 0.5*sqrt(tr + 2.0*det);
-		float e_max = pow2(u + v);
-		float e_min = pow2(u - v);
-
-		float3 V1_, V2_;
-
-		if (d11 > d22)
-		{
-			V1_ = d12 * V1 + (e_max - d11) * V2;
-			V2_ = d12 * V1 + (e_min - d11) * V2;
-		}
-		else
-		{
-			V1_ = d12 * V2 + (e_max - d22) * V1;
-			V2_ = d12 * V2 + (e_min - d22) * V1;
-		}
-
-		a = 1.0 / e_max;
-		b = 1.0 / e_min;
-		V1 = normalize(V1_);
-		V2 = normalize(V2_);
-	}
-	else
-	{
-		a = 1.0 / dot(V1, V1);
-		b = 1.0 / dot(V2, V2);
-
-		V1 *= sqrt(a);
-		V2 *= sqrt(b);
-	}
-
-	float3 V3 = cross(V1, V2);
-	if (dot(C, V3) < 0.0)
-		V3 *= -1.0;
-
-	float L  = dot(V3, C);
-	float x0 = dot(V1, C) / L;
-	float y0 = dot(V2, C) / L;
-
-	a *= L * L;
-	b *= L * L;
-
-	float c0 = a*b;
-	float c1 = a*b*(1.0 + x0*x0 + y0*y0) - a - b;
-	float c2 = 1.0 - a*(1.0 + x0*x0) - b*(1.0 + y0*y0);
-	float c3 = 1.0;
-
-	float3 roots = LTC_SolveCubic(float4(c0, c1, c2, c3));
-	float e1 = roots.x;
-	float e2 = roots.y;
-	float e3 = roots.z;
-
-	float3x3 rotate = float3x3(V1, V2, V3);
-
-	float3 avgDir = float3(a*x0/(a - e2), b*y0 / (b - e2), 1.0);
-	avgDir = mul(avgDir, rotate);
-	avgDir = normalize(avgDir);
-
-	float L1 = sqrt(-e2 / e3);
-	float L2 = sqrt(-e2 / e1);
-
-	float formFactor = L1 * L2 * rsqrt((1.0 + L1 * L1) * (1.0 + L2 * L2));
-
-	float2 uv = float2(avgDir.z * 0.5 + 0.5, formFactor);
-	uv = uv * LUT_SCALE + LUT_BIAS;
-
-	float scale = tex2Dlod(LTC2Samp, float4(uv, 0, 0)).w;
-	float spec = formFactor * scale;
-
-	return spec;
-}
+#include "LTCHelper.fxsub"
 
 void LTC_InitTrianglePoints(float3 P, float3 Right, float3 Up, float LightWidth, float LightHeight, out float3 points[3])
 {
@@ -360,10 +61,557 @@ float3 LTC_FetchTexture(sampler2D source, float3 points[4])
 	uv.x = dot(V1, P) * inv_dot_V1_V1 - dot_V1_V2 * inv_dot_V1_V1 * uv.y;
 	uv = uv * 0.75 + 0.125;
 
-	float d = abs(planeDistxPlaneArea) / pow(planeAreaSquared, 0.75);
-	float lod = log(2048.0 * d) / log(3.0);
+	float d = abs(planeDistxPlaneArea) / pow(max(planeAreaSquared, 1e-12), 0.75);
+	float lod = log(max(2048.0 * d, 1.0)) / log(3.0);
 
 	return tex2Dlod(source, float4(uv.yx, 0, lod)).rgb;
+}
+
+#if LTC_IMPROVED
+// -----------------------------------------------------------------------------
+// Blender EEVEE LTC (clipped-sphere form factor + form_factor_attenuation)
+// -----------------------------------------------------------------------------
+
+float3 LTC_SafeNormalize(float3 v)
+{
+	float lenSq = dot(v, v);
+	return (lenSq > 1e-12f) ? v * rsqrt(lenSq) : float3(0.0f, 0.0f, 0.0f);
+}
+
+float LTC_UpperParabole(float x, float scale, float y1)
+{
+	x = saturate(x / y1);
+	return saturate((x * scale + x) / max(scale + x, 1e-5f));
+}
+
+float3 LTC_SolveCubicCoeffs(float4 coeff)
+{
+	// Trigonometry form for the three real roots of the ellipse cubic.
+	// ponytail: real-root branch only (the geometric ellipse cubic is casus irreducibilis);
+	// keeps ps_3_0 temp pressure under the D3D9 limit. Upgrade to the general solver if needed.
+	float b = coeff.y / coeff.x;
+	float c = coeff.z / coeff.x;
+	float d = coeff.w / coeff.x;
+	float b2 = b * b;
+	float p = c - b2 / 3.0f;
+	float q = (2.0f * b2 * b) / 27.0f - b * c / 3.0f + d;
+	float r = sqrt(max(-p / 3.0f, 0.0f));
+
+	float3 sortedRoots;
+	if (r > 1e-6f)
+	{
+		float cosArg = clamp(-q / max(2.0f * r * r * r, 1e-12f), -1.0f, 1.0f);
+		float phi = acos(cosArg) / 3.0f;
+		float m = 2.0f * r;
+		float r1 = m * cos(phi) - b / 3.0f;
+		float r2 = m * cos(phi + 2.0943951f) - b / 3.0f;
+		float r3 = m * cos(phi + 4.1887902f) - b / 3.0f;
+		sortedRoots.x = min(r1, min(r2, r3));
+		sortedRoots.z = max(r1, max(r2, r3));
+		sortedRoots.y = -b - sortedRoots.x - sortedRoots.z;
+	}
+	else
+	{
+		sortedRoots = float3(-b / 3.0f, -b / 3.0f, -b / 3.0f);
+	}
+
+	// Blender packing keeps the minimum root in y (the other two are interchangeable).
+	return float3(sortedRoots.z, sortedRoots.x, sortedRoots.y);
+}
+
+float3 LTC_EdgeIntegralVec(float3 v1, float3 v2)
+{
+	float x = dot(v1, v2);
+	float y = abs(x);
+
+	float a = 0.8543985f + (0.4965155f + 0.0145206f * y) * y;
+	float b = 3.4175940f + (4.1616724f + y) * y;
+	float v = a / b;
+
+	float thetaSintheta = (x > 0.0f) ? v : 0.5f * rsqrt(max(1.0f - x * x, 1e-7f)) - v;
+
+	return cross(v1, v2) * thetaSintheta;
+}
+
+float3x3 LTC_UnpackMatrix(float4 v)
+{
+	// Blender pack/isotropic layout: rows (m00,0,m02), (0,1,0), (m20,0,m22)
+	return float3x3(
+		v.x, 0.0f, v.z,
+		0.0f, 1.0f, 0.0f,
+		v.y, 0.0f, v.w);
+}
+
+void LTC_BuildBasis(float3 N, float3 V, out float3x3 basis)
+{
+	float3 t1 = V - N * dot(V, N);
+	if (dot(t1, t1) < 1e-8f)
+	{
+		float3 up = (abs(N.y) < 0.99f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+		t1 = cross(up, N);
+	}
+	t1 = normalize(t1);
+	float3 t2 = cross(N, t1);
+	basis = float3x3(t1, t2, N);
+}
+
+float3 LTC_DominantBxdfDirection(float3x3 Minv)
+{
+	float3 adjointZ = float3(
+		+(Minv[0][1] * Minv[1][2] - Minv[0][2] * Minv[1][1]),
+		-(Minv[0][0] * Minv[1][2] - Minv[0][2] * Minv[1][0]),
+		+(Minv[0][0] * Minv[1][1] - Minv[0][1] * Minv[1][0]));
+	return LTC_SafeNormalize(adjointZ);
+}
+
+float LTC_FormFactorAttenuation(float3x3 Minv, float3 lightN, float3 Ldir, float diskRadiusProjected, float attenuationFactor)
+{
+	float3 D = LTC_DominantBxdfDirection(Minv);
+	float3 Traw = D * dot(Ldir, lightN) - Ldir * dot(D, lightN);
+	float3 T = LTC_SafeNormalize(Traw);
+	float TD = dot(T, D);
+	float denom = 1.0f - TD * TD;
+	float t = (abs(denom) > 1e-6f) ? (dot(D, Ldir) * TD - dot(T, Ldir)) / denom : 0.0f;
+
+	if (t >= 0.0f && t < diskRadiusProjected)
+		return 1.0f;
+
+	t = min(abs(t), diskRadiusProjected);
+	float3 warped = mul(Minv, Ldir + t * T);
+	float attenuation = saturate(LTC_SafeNormalize(warped).z);
+	attenuation = LTC_UpperParabole(attenuation, 0.15f, 0.5f);
+	attenuation += (1.0f - attenuation) * attenuationFactor;
+	return attenuation;
+}
+
+float LTC_DiffuseSphereIntegral(float avgDirZ, float formFactor)
+{
+	return LTC_GetDiskIntegral(float2(avgDirZ * 0.5f + 0.5f, formFactor));
+}
+
+float LTC_EvaluateQuadCore(float3x3 Minv, float3 P, float3 points[4], float3 lightN, float3 Ldir, float diskRadiusProjected, float attenuationFactor, bool twoSidedFormFactor)
+{
+	float3 V[4];
+	V[0] = LTC_SafeNormalize(mul(Minv, points[0] - P));
+	V[1] = LTC_SafeNormalize(mul(Minv, points[1] - P));
+	V[2] = LTC_SafeNormalize(mul(Minv, points[2] - P));
+	V[3] = LTC_SafeNormalize(mul(Minv, points[3] - P));
+
+	float3 avgDir = LTC_EdgeIntegralVec(V[0], V[1]);
+	avgDir += LTC_EdgeIntegralVec(V[1], V[2]);
+	avgDir += LTC_EdgeIntegralVec(V[2], V[3]);
+	avgDir += LTC_EdgeIntegralVec(V[3], V[0]);
+
+	float len = length(avgDir);
+	float formFactor = saturate(len);
+	if (twoSidedFormFactor)
+		return formFactor / PI;
+
+	float avgDirZ = avgDir.z / max(len, 1e-6f);
+	formFactor *= LTC_FormFactorAttenuation(Minv, lightN, Ldir, diskRadiusProjected, attenuationFactor);
+	formFactor *= LTC_DiffuseSphereIntegral(avgDirZ, formFactor);
+	return formFactor;
+}
+
+float LTC_DiskRadiusProjected(float3 P, float3 points[4]);
+
+float LTC_EvaluateDiskCore(float3x3 Minv, float3 P, float3 points[4], float3 L, float attenuationFactor, bool twoSidedFormFactor)
+{
+	float formFactorAttenuation = 1.0f;
+	if (!twoSidedFormFactor)
+	{
+		float3 lightN = LTC_SafeNormalize(L);
+		float3 center = 0.5f * (points[0] + points[2]);
+		float3 Ldir = LTC_SafeNormalize(center - P);
+		formFactorAttenuation = LTC_FormFactorAttenuation(Minv, lightN, Ldir, LTC_DiskRadiusProjected(P, points), attenuationFactor);
+	}
+
+	float3 C = 0.5f * (points[0] + points[2]) - P;
+	float3 V1 = 0.5f * (points[1] - points[2]);
+	float3 V2 = 0.5f * (points[1] - points[0]);
+
+	C = mul(Minv, C);
+	V1 = mul(Minv, V1);
+	V2 = mul(Minv, V2);
+
+	float d11 = dot(V1, V1);
+	float d22 = dot(V2, V2);
+	float d12 = dot(V1, V2);
+	float a, b;
+	if (abs(d12) / sqrt(max(d11 * d22, 1e-12f)) > 0.0007f)
+	{
+		float det = sqrt(max(-d12 * d12 + d11 * d22, 0.0f));
+		float tr = d11 + d22;
+		float u = 0.5f * sqrt(max(tr - 2.0f * det, 0.0f));
+		float v = 0.5f * sqrt(max(tr + 2.0f * det, 0.0f));
+		float e_max = pow2(u + v);
+		float e_min = pow2(u - v);
+		float3 V1_, V2_;
+		if (d11 > d22)
+		{
+			V1_ = d12 * V1 + (e_max - d11) * V2;
+			V2_ = d12 * V1 + (e_min - d11) * V2;
+		}
+		else
+		{
+			V1_ = d12 * V2 + (e_max - d22) * V1;
+			V2_ = d12 * V2 + (e_min - d22) * V1;
+		}
+		a = 1.0f / max(e_max, 1e-8f);
+		b = 1.0f / max(e_min, 1e-8f);
+		V1 = normalize(V1_);
+		V2 = normalize(V2_);
+	}
+	else
+	{
+		a = 1.0f / max(d11, 1e-8f);
+		b = 1.0f / max(d22, 1e-8f);
+		V1 *= sqrt(a);
+		V2 *= sqrt(b);
+	}
+
+	float3 V3 = cross(V1, V2);
+	if (dot(C, V3) < 0.0f)
+		V3 *= -1.0f;
+
+	float projL = dot(V3, C);
+	float invL = 1.0f / max(abs(projL), 1e-5f) * (projL < 0.0f ? -1.0f : 1.0f);
+	float x0 = dot(V1, C) * invL;
+	float y0 = dot(V2, C) * invL;
+	a *= projL * projL;
+	b *= projL * projL;
+
+	float c0 = a * b;
+	float c1 = a * b * (1.0f + x0 * x0 + y0 * y0) - a - b;
+	float c2 = 1.0f - a * (1.0f + x0 * x0) - b * (1.0f + y0 * y0);
+
+	float3 roots = LTC_SolveCubicCoeffs(float4(c0, c1, c2, 1.0f));
+	float e2 = roots.y;
+
+	float3 avgDir = V1 * (a * x0 / max(a - e2, 1e-6f)) + V2 * (b * y0 / max(b - e2, 1e-6f)) + V3;
+	avgDir = LTC_SafeNormalize(avgDir);
+
+	float L1 = sqrt(max(-e2 / max(roots.z, 1e-6f), 0.0f));
+	float L2 = sqrt(max(-e2 / max(roots.x, 1e-6f), 0.0f));
+	float formFactor = saturate(L1 * L2 * rsqrt(max((1.0f + L1 * L1) * (1.0f + L2 * L2), 1e-6f)));
+
+	if (twoSidedFormFactor)
+		return formFactor / PI;
+
+	formFactor *= formFactorAttenuation;
+	formFactor *= LTC_DiffuseSphereIntegral(avgDir.z, formFactor);
+	return formFactor;
+}
+
+float LTC_RectRadiusProjected(float3 P, float3 points[4])
+{
+	float3 center = 0.5f * (points[0] + points[2]);
+	float dist = max(length(center - P), 1e-5f);
+	return 0.5f * length(points[2] - points[0]) / dist;
+}
+
+float LTC_DiskRadiusProjected(float3 P, float3 points[4])
+{
+	float3 center = 0.5f * (points[0] + points[2]);
+	float dist = max(length(center - P), 1e-5f);
+	float3 axis1 = 0.5f * (points[1] - points[2]);
+	float3 axis2 = 0.5f * (points[1] - points[0]);
+	return max(length(axis1), length(axis2)) / dist;
+}
+
+float LTC_EvaluateRectangleDiffuse(float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
+{
+	bool face = step(0.0f, dot(points[0] - P, L)) > 0.5f;
+	if (face && !twoSided)
+		return 0.0f;
+
+	float3x3 basis;
+	LTC_BuildBasis(N, V, basis);
+	float3 lightN = LTC_SafeNormalize(L);
+	float3 center = 0.5f * (points[0] + points[2]);
+	float3 Ldir = LTC_SafeNormalize(center - P);
+	return LTC_EvaluateQuadCore(basis, P, points, lightN, Ldir, LTC_RectRadiusProjected(P, points), 1.0f, twoSided);
+}
+
+float3 LTC_EvaluateRectangleDiffuse(sampler source, float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
+{
+	float lighting = LTC_EvaluateRectangleDiffuse(N, V, P, L, points, twoSided);
+	return lighting * LTC_FetchTexture(source, points);
+}
+
+float LTC_EvaluateDiskDiffuse(float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
+{
+	bool face = step(0.0f, dot(points[0] - P, L)) > 0.5f;
+	if (face && !twoSided)
+		return 0.0f;
+
+	float3x3 basis;
+	LTC_BuildBasis(N, V, basis);
+	return LTC_EvaluateDiskCore(basis, P, points, L, 1.0f, twoSided);
+}
+
+float3 LTC_EvaluateRectangle(float3 N, float3 V, float3 P, float3 L, float3 points[4], float smoothness, float3 specular, bool twoSided = false)
+{
+	bool face = step(0.0f, dot(points[0] - P, L)) > 0.5f;
+	if (face && !twoSided)
+		return 0.0f;
+
+	float roughness = saturate(1.0f - smoothness);
+	float cosTheta = saturate(dot(N, V));
+	float2 uv = float2(roughness, sqrt(saturate(1.0f - cosTheta)));
+	float4 packed = LTC_GetMatrix(uv);
+	float4 brdfLut = LTC_GetBrdf(uv);
+
+	float3x3 basis;
+	LTC_BuildBasis(N, V, basis);
+	float3x3 invLocal = LTC_UnpackMatrix(packed);
+	float3x3 Minv = mul(invLocal, basis);
+
+	float3 lightN = LTC_SafeNormalize(L);
+	float3 center = 0.5f * (points[0] + points[2]);
+	float3 Ldir = LTC_SafeNormalize(center - P);
+	float attenuationFactor = saturate((roughness - 0.15f) * 2.5f);
+	float formFactor = LTC_EvaluateQuadCore(Minv, P, points, lightN, Ldir, LTC_RectRadiusProjected(P, points), attenuationFactor, false);
+	// ponytail: ray-mmd materials have no F82 tint, so the metal_bias BRDF channel is ignored.
+	float3 fresnel = saturate(specular * brdfLut.x + brdfLut.y);
+	return formFactor * fresnel;
+}
+
+float3 LTC_EvaluateRectangle(sampler source, float3 N, float3 V, float3 P, float3 L, float3 points[4], float smoothness, float3 specular, bool twoSided = false)
+{
+	float3 lighting = LTC_EvaluateRectangle(N, V, P, L, points, smoothness, specular, twoSided);
+	return lighting * LTC_FetchTexture(source, points);
+}
+
+float3 LTC_EvaluateDisk(float3 N, float3 V, float3 P, float3 L, float3 points[4], float smoothness, float3 specular, bool twoSided = false)
+{
+	bool face = step(0.0f, dot(points[0] - P, L)) > 0.5f;
+	if (face && !twoSided)
+		return 0.0f;
+
+	float roughness = saturate(1.0f - smoothness);
+	float cosTheta = saturate(dot(N, V));
+	float2 uv = float2(roughness, sqrt(saturate(1.0f - cosTheta)));
+	float4 packed = LTC_GetMatrix(uv);
+
+	float3x3 basis;
+	LTC_BuildBasis(N, V, basis);
+	float3x3 invLocal = LTC_UnpackMatrix(packed);
+	float3x3 Minv = mul(invLocal, basis);
+
+	// Specular uses the GGX clipped-sphere form factor; twoSided only disables face culling.
+	float attenuationFactor = saturate((roughness - 0.15f) * 2.5f);
+	float formFactor = LTC_EvaluateDiskCore(Minv, P, points, L, attenuationFactor, false);
+	float4 brdfLut = LTC_GetBrdf(uv);
+	float3 fresnel = saturate(specular * brdfLut.x + brdfLut.y);
+	return formFactor * fresnel;
+}
+
+float LTC_EvaluateRectangle(float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
+{
+	return LTC_EvaluateRectangleDiffuse(N, V, P, L, points, twoSided);
+}
+
+float3 LTC_EvaluateRectangle(sampler source, float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
+{
+	return LTC_EvaluateRectangleDiffuse(source, N, V, P, L, points, twoSided);
+}
+
+float LTC_EvaluateDisk(float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
+{
+	return LTC_EvaluateDiskDiffuse(N, V, P, L, points, twoSided);
+}
+#else
+// -----------------------------------------------------------------------------
+// Legacy Heitz 2016 LTC (LTC_IMPROVED 0 fallback)
+// -----------------------------------------------------------------------------
+#define LUT_SIZE  64.0
+#define LUT_SCALE (LUT_SIZE - 1.0) / LUT_SIZE
+#define LUT_BIAS  0.5 / LUT_SIZE
+
+texture LTC1<string ResourceName = "../../../shader/textures/ltc_1.dds"; int Miplevels = 1;>;
+sampler LTC1Samp = sampler_state {
+	texture = <LTC1>;
+	MINFILTER = LINEAR; MAGFILTER = LINEAR; MIPFILTER = NONE;
+	ADDRESSU = CLAMP; ADDRESSV = CLAMP; SRGBTexture = TRUE;
+};
+texture LTC2<string ResourceName = "../../../shader/textures/ltc_2.dds"; int Miplevels = 1;>;
+sampler LTC2Samp = sampler_state {
+	texture = <LTC2>;
+	MINFILTER = LINEAR; MAGFILTER = LINEAR; MIPFILTER = NONE;
+	ADDRESSU = CLAMP; ADDRESSV = CLAMP; SRGBTexture = TRUE;
+};
+
+float3 IntegrateEdgeVec(float3 v1, float3 v2)
+{
+	float x = dot(v1, v2);
+	float y = abs(x);
+	float a = 0.8543985 + (0.4965155 + 0.0145206 * y) * y;
+	float b = 3.4175940 + (4.1616724 + y) * y;
+	float v = a / b;
+	float theta_sintheta = (x > 0.0) ? v : 0.5 * rsqrt(1.0 - x * x) - v;
+	return cross(v1, v2) * theta_sintheta;
+}
+
+float determinant(float3x3 m)
+{
+	return +m[0][0] * (m[1][1] * m[2][2] - m[2][1] * m[1][2])
+		   - m[1][0] * (m[0][1] * m[2][2] - m[2][1] * m[0][2])
+		   + m[2][0] * (m[0][1] * m[1][2] - m[1][1] * m[0][2]);
+}
+
+float3 LTC_SolveCubic(float4 coeff)
+{
+	coeff.xyz /= coeff.w;
+	coeff.yz /= 3.0;
+	float A = coeff.w;
+	float B = coeff.z;
+	float C = coeff.y;
+	float D = coeff.x;
+	float3 Delta = float3(
+		-coeff.z * coeff.z + coeff.y,
+		-coeff.y * coeff.z + coeff.x,
+		dot(float2(coeff.z, -coeff.y), coeff.xy)
+	);
+	float discriminant = dot(float2(4.0 * Delta.x, -Delta.y), Delta.zy);
+	float2 xlc, xsc;
+	{
+		float A_a = 1.0;
+		float C_a = Delta.x;
+		float D_a = -2.0 * B * Delta.x + Delta.y;
+		float theta = atan2(sqrt(discriminant), -D_a) / 3.0;
+		float x_1a = 2.0 * sqrt(-C_a) * cos(theta);
+		float x_3a = 2.0 * sqrt(-C_a) * cos(theta + (2.0 / 3.0) * PI);
+		float xl = ((x_1a + x_3a) > 2.0 * B) ? x_1a : x_3a;
+		xlc = float2(xl - B, A);
+	}
+	{
+		float A_d = D;
+		float C_d = Delta.z;
+		float D_d = -D * Delta.y + 2.0 * C * Delta.z;
+		float theta = atan2(D * sqrt(discriminant), -D_d) / 3.0;
+		float x_1d = 2.0 * sqrt(-C_d) * cos(theta);
+		float x_3d = 2.0 * sqrt(-C_d) * cos(theta + (2.0 / 3.0) * PI);
+		float xs = ((x_1d + x_3d) < 2.0 * C) ? x_1d : x_3d;
+		xsc = float2(-D, xs + C);
+	}
+	float E = xlc.y * xsc.y;
+	float F = -xlc.x * xsc.y - xlc.y * xsc.x;
+	float G = xlc.x * xsc.x;
+	float2 xmc = float2(C * F - B * G, -B * F + C * E);
+	float3 root = float3(xsc.x / xsc.y, xmc.x / xmc.y, xlc.x / xlc.y);
+	if (root.x < root.y && root.x < root.z)
+		root.xyz = root.yxz;
+	else if (root.z < root.x && root.z < root.y)
+		root.xyz = root.xzy;
+	return root;
+}
+
+float LTC_EvaluateRectangle(float3 N, float3 V, float3 P, float3x3 invM, float3 lightDirection, inout float3 points[4], bool face)
+{
+	float3 T1, T2;
+	T1 = normalize(V - N * dot(V, N));
+	T2 = cross(N, T1);
+	float3x3 tbn = mul(invM, float3x3(T1, T2, N));
+	float3 L[4];
+	L[0] = mul(tbn, points[0] - P);
+	L[1] = mul(tbn, points[1] - P);
+	L[2] = mul(tbn, points[2] - P);
+	L[3] = mul(tbn, points[3] - P);
+	points = L;
+	L[0] = normalize(L[0]);
+	L[1] = normalize(L[1]);
+	L[2] = normalize(L[2]);
+	L[3] = normalize(L[3]);
+	float3 vsum = 0.0;
+	vsum += IntegrateEdgeVec(L[0], L[1]);
+	vsum += IntegrateEdgeVec(L[1], L[2]);
+	vsum += IntegrateEdgeVec(L[2], L[3]);
+	vsum += IntegrateEdgeVec(L[3], L[0]);
+	float len = length(vsum);
+	float z = vsum.z / len;
+	if (face) z = -z;
+	float2 uv = float2(z * 0.5 + 0.5, len);
+	uv = uv * LUT_SCALE + LUT_BIAS;
+	float scale = tex2Dlod(LTC2Samp, float4(uv, 0, 0)).w;
+	return len * scale;
+}
+
+float LTC_EvaluateDisk(float3 N, float3 V, float3 P, float3x3 invM, float3 points[4], bool twoSided)
+{
+	float3 T1, T2;
+	T1 = normalize(V - N * dot(V, N));
+	T2 = cross(N, T1);
+	float3x3 tbn = mul(invM, float3x3(T1, T2, N));
+	float3 L_[3];
+	L_[0] = mul(tbn, points[0] - P);
+	L_[1] = mul(tbn, points[1] - P);
+	L_[2] = mul(tbn, points[2] - P);
+	float3 C = 0.5 * (L_[0] + L_[2]);
+	float3 V1 = 0.5 * (L_[1] - L_[2]);
+	float3 V2 = 0.5 * (L_[1] - L_[0]);
+	float d11 = dot(V1, V1);
+	float d22 = dot(V2, V2);
+	float d12 = dot(V1, V2);
+	float a, b;
+	if (abs(d12) / sqrt(d11 * d22) > 0.0001)
+	{
+		float tr = d11 + d22;
+		float det = sqrt(-d12 * d12 + d11 * d22);
+		float u = 0.5 * sqrt(tr - 2.0 * det);
+		float v = 0.5 * sqrt(tr + 2.0 * det);
+		float e_max = pow2(u + v);
+		float e_min = pow2(u - v);
+		float3 V1_, V2_;
+		if (d11 > d22)
+		{
+			V1_ = d12 * V1 + (e_max - d11) * V2;
+			V2_ = d12 * V1 + (e_min - d11) * V2;
+		}
+		else
+		{
+			V1_ = d12 * V2 + (e_max - d22) * V1;
+			V2_ = d12 * V2 + (e_min - d22) * V1;
+		}
+		a = 1.0 / e_max;
+		b = 1.0 / e_min;
+		V1 = normalize(V1_);
+		V2 = normalize(V2_);
+	}
+	else
+	{
+		a = 1.0 / dot(V1, V1);
+		b = 1.0 / dot(V2, V2);
+		V1 *= sqrt(a);
+		V2 *= sqrt(b);
+	}
+	float3 V3 = cross(V1, V2);
+	if (dot(C, V3) < 0.0)
+		V3 *= -1.0;
+	float L = dot(V3, C);
+	float x0 = dot(V1, C) / L;
+	float y0 = dot(V2, C) / L;
+	a *= L * L;
+	b *= L * L;
+	float c0 = a * b;
+	float c1 = a * b * (1.0 + x0 * x0 + y0 * y0) - a - b;
+	float c2 = 1.0 - a * (1.0 + x0 * x0) - b * (1.0 + y0 * y0);
+	float c3 = 1.0;
+	float3 roots = LTC_SolveCubic(float4(c0, c1, c2, c3));
+	float e1 = roots.x;
+	float e2 = roots.y;
+	float e3 = roots.z;
+	float3x3 rotate = float3x3(V1, V2, V3);
+	float3 avgDir = float3(a * x0 / (a - e2), b * y0 / (b - e2), 1.0);
+	avgDir = mul(rotate, avgDir);
+	avgDir = normalize(avgDir);
+	float L1 = sqrt(-e2 / e3);
+	float L2 = sqrt(-e2 / e1);
+	float formFactor = L1 * L2 * rsqrt((1.0 + L1 * L1) * (1.0 + L2 * L2));
+	float2 uv = float2(avgDir.z * 0.5 + 0.5, formFactor);
+	uv = uv * LUT_SCALE + LUT_BIAS;
+	float scale = tex2Dlod(LTC2Samp, float4(uv, 0, 0)).w;
+	return formFactor * scale;
 }
 
 float LTC_EvaluateRectangle(float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
@@ -371,16 +619,8 @@ float LTC_EvaluateRectangle(float3 N, float3 V, float3 P, float3 L, float3 point
 	bool face = step(0, dot(points[0] - P, L));
 	if (face && !twoSided)
 		return 0;
-	else
-	{
-		float3x3 invM = float3x3(
-			float3(1, 0, 0),
-			float3(0, 1, 0),
-			float3(0, 0, 1)
-		);
-
-		return LTC_EvaluateRectangle(N, V, P, invM, L, points, face);
-	}
+	float3x3 invM = float3x3(float3(1, 0, 0), float3(0, 1, 0), float3(0, 0, 1));
+	return LTC_EvaluateRectangle(N, V, P, invM, L, points, face);
 }
 
 float3 LTC_EvaluateRectangle(float3 N, float3 V, float3 P, float3 L, float3 points[4], float smoothness, float3 specular, bool twoSided = false)
@@ -388,25 +628,14 @@ float3 LTC_EvaluateRectangle(float3 N, float3 V, float3 P, float3 L, float3 poin
 	bool face = step(0, dot(points[0] - P, L));
 	if (face && !twoSided)
 		return 0;
-	else
-	{
-		float2 uv = float2(1 - smoothness, sqrt(1.0 - saturate(dot(N, V))));
-		uv = uv * LUT_SCALE + LUT_BIAS;
-
-		float4 t1 = tex2Dlod(LTC1Samp, float4(uv, 0, 0));
-		float4 t2 = tex2Dlod(LTC2Samp, float4(uv, 0, 0));
-
-		float3x3 invM = float3x3(
-			float3(t1.x, 0, t1.z),
-			float3(  0,  1,    0),
-			float3(t1.y, 0, t1.w)
-		);
-
-		float3 f0 = specular;
-		float3 fresnel = f0 * t2.x + (1.0 - f0) * t2.y;
-
-		return LTC_EvaluateRectangle(N, V, P, invM, L, points, face) * fresnel;
-	}
+	float2 uv = float2(1 - smoothness, sqrt(1.0 - saturate(dot(N, V))));
+	uv = uv * LUT_SCALE + LUT_BIAS;
+	float4 t1 = tex2Dlod(LTC1Samp, float4(uv, 0, 0));
+	float4 t2 = tex2Dlod(LTC2Samp, float4(uv, 0, 0));
+	float3x3 invM = float3x3(float3(t1.x, 0, t1.z), float3(0, 1, 0), float3(t1.y, 0, t1.w));
+	float3 f0 = specular;
+	float3 fresnel = f0 * t2.x + (1.0 - f0) * t2.y;
+	return LTC_EvaluateRectangle(N, V, P, invM, L, points, face) * fresnel;
 }
 
 float3 LTC_EvaluateRectangle(sampler source, float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
@@ -414,17 +643,9 @@ float3 LTC_EvaluateRectangle(sampler source, float3 N, float3 V, float3 P, float
 	bool face = step(0, dot(points[0] - P, L));
 	if (face && !twoSided)
 		return 0;
-	else
-	{
-		float3x3 invM = float3x3(
-			float3(1, 0, 0),
-			float3(0, 1, 0),
-			float3(0, 0, 1)
-		);
-
-		float3 lighting = LTC_EvaluateRectangle(N, V, P, invM, L, points, face);
-		return lighting * LTC_FetchTexture(source, points);
-	}
+	float3x3 invM = float3x3(float3(1, 0, 0), float3(0, 1, 0), float3(0, 0, 1));
+	float3 lighting = LTC_EvaluateRectangle(N, V, P, invM, L, points, face);
+	return lighting * LTC_FetchTexture(source, points);
 }
 
 float3 LTC_EvaluateRectangle(sampler source, float3 N, float3 V, float3 P, float3 L, float3 points[4], float smoothness, float3 specular, bool twoSided = false)
@@ -432,26 +653,15 @@ float3 LTC_EvaluateRectangle(sampler source, float3 N, float3 V, float3 P, float
 	bool face = step(0, dot(points[0] - P, L));
 	if (face && !twoSided)
 		return 0;
-	else
-	{
-		float2 uv = float2(1 - smoothness, sqrt(1.0 - saturate(dot(N, V))));
-		uv = uv * LUT_SCALE + LUT_BIAS;
-
-		float4 t1 = tex2Dlod(LTC1Samp, float4(uv, 0, 0));
-		float4 t2 = tex2Dlod(LTC2Samp, float4(uv, 0, 0));
-
-		float3x3 invM = float3x3(
-			float3(t1.x, 0, t1.z),
-			float3(  0,  1,    0),
-			float3(t1.y, 0, t1.w)
-		);
-
-		float3 f0 = specular;
-		float3 fresnel = f0 * t2.x + (1.0 - f0) * t2.y;
-
-		float3 lighting = LTC_EvaluateRectangle(N, V, P, invM, L, points, face) * fresnel;
-		return lighting * LTC_FetchTexture(source, points);
-	}
+	float2 uv = float2(1 - smoothness, sqrt(1.0 - saturate(dot(N, V))));
+	uv = uv * LUT_SCALE + LUT_BIAS;
+	float4 t1 = tex2Dlod(LTC1Samp, float4(uv, 0, 0));
+	float4 t2 = tex2Dlod(LTC2Samp, float4(uv, 0, 0));
+	float3x3 invM = float3x3(float3(t1.x, 0, t1.z), float3(0, 1, 0), float3(t1.y, 0, t1.w));
+	float3 f0 = specular;
+	float3 fresnel = f0 * t2.x + (1.0 - f0) * t2.y;
+	float3 lighting = LTC_EvaluateRectangle(N, V, P, invM, L, points, face) * fresnel;
+	return lighting * LTC_FetchTexture(source, points);
 }
 
 float LTC_EvaluateDisk(float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
@@ -459,16 +669,8 @@ float LTC_EvaluateDisk(float3 N, float3 V, float3 P, float3 L, float3 points[4],
 	bool face = step(0, dot(points[0] - P, L));
 	if (face && !twoSided)
 		return 0;
-	else
-	{
-		float3x3 invM = float3x3(
-			float3(1, 0, 0),
-			float3(0, 1, 0),
-			float3(0, 0, 1)
-		);
-
-		return LTC_EvaluateDisk(N, V, P, invM, points, face);	
-	}
+	float3x3 invM = float3x3(float3(1, 0, 0), float3(0, 1, 0), float3(0, 0, 1));
+	return LTC_EvaluateDisk(N, V, P, invM, points, face);
 }
 
 float3 LTC_EvaluateDisk(float3 N, float3 V, float3 P, float3 L, float3 points[4], float smoothness, float3 specular, bool twoSided = false)
@@ -476,23 +678,30 @@ float3 LTC_EvaluateDisk(float3 N, float3 V, float3 P, float3 L, float3 points[4]
 	bool face = step(0, dot(points[0] - P, L));
 	if (face && !twoSided)
 		return 0;
-	else
-	{
-		float2 uv = float2(1 - smoothness, sqrt(1.0 - saturate(dot(N, V))));
-		uv = uv * LUT_SCALE + LUT_BIAS;
-
-		float4 t1 = tex2Dlod(LTC1Samp, float4(uv, 0, 0));
-		float4 t2 = tex2Dlod(LTC2Samp, float4(uv, 0, 0));
-
-		float3x3 invM = float3x3(
-			float3(t1.x, 0, t1.z),
-			float3(  0,  1,    0),
-			float3(t1.y, 0, t1.w)
-		);
-
-		float3 f0 = specular;
-		float3 fresnel = f0 * t2.x + (1.0 - f0) * t2.y;
-
-		return LTC_EvaluateDisk(N, V, P, invM, points, face) * fresnel;
-	}
+	float2 uv = float2(1 - smoothness, sqrt(1.0 - saturate(dot(N, V))));
+	uv = uv * LUT_SCALE + LUT_BIAS;
+	float4 t1 = tex2Dlod(LTC1Samp, float4(uv, 0, 0));
+	float4 t2 = tex2Dlod(LTC2Samp, float4(uv, 0, 0));
+	float3x3 invM = float3x3(float3(t1.x, 0, t1.z), float3(0, 1, 0), float3(t1.y, 0, t1.w));
+	float3 f0 = specular;
+	float3 fresnel = f0 * t2.x + (1.0 - f0) * t2.y;
+	return LTC_EvaluateDisk(N, V, P, invM, points, face) * fresnel;
 }
+
+float LTC_EvaluateRectangleDiffuse(float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
+{
+	return LTC_EvaluateRectangle(N, V, P, L, points, twoSided);
+}
+
+float3 LTC_EvaluateRectangleDiffuse(sampler source, float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
+{
+	return LTC_EvaluateRectangle(source, N, V, P, L, points, twoSided);
+}
+
+float LTC_EvaluateDiskDiffuse(float3 N, float3 V, float3 P, float3 L, float3 points[4], bool twoSided = false)
+{
+	return LTC_EvaluateDisk(N, V, P, L, points, twoSided);
+}
+#endif
+
+#endif // _SHADER_LIGHTING_LTC_FXSUB_
